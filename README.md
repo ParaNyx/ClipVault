@@ -196,6 +196,7 @@ Design backups live in `tools/backups/` if you ever want to roll the look back.
 
 ## What's new
 
+- **v1.2.6** - Clean-baseline test release: version bump only, no functional changes from v1.2.5.
 - **v1.2.5** - OpenCode setup notes now mention you may need to sign in (free console account) or connect a model provider before free sorter models become available.
 - **v1.2.4** - Automatic sorting auto-selects a vision-capable model from your OpenCode catalog (text-only defaults such as Big Pickle are skipped); the installer installs the OpenCode CLI via winget when missing and checks sorter-model availability.
 - **v1.2.3** - Sidebar footer polish: the "Made by ParaNyx" credit and version line now blend in as plain footer text instead of a separate gradient box; generated page rebuilds after updates so UI changes show up immediately.
