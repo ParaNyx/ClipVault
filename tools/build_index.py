@@ -21,6 +21,7 @@ GAME_ORDER = ["Review", "DayZ", "Rob Run", "Wardogs", "Montages", "Desktop", "Tr
 ACCENTS = {
     "DayZ": "#ef4444", "Rob Run": "#f59e0b", "Wardogs": "#22c55e",
     "Montages": "#a855f7", "Desktop": "#94a3b8", "Review": "#eab308", "Trash": "#f87171",
+    "Uploaded": "#22d3ee",
 }
 TRASH_DIR = ROOT/"_trash"
 
@@ -195,6 +196,7 @@ def main():
         for cid in pl.get("clip_ids", []) or []:
             pl_membership.setdefault(cid, []).append(pl.get("id"))
     fav_count = sum(1 for c in clips if c.get("favorite") and c.get("status") != "trashed")
+    uploaded_count = sum(1 for c in clips if c.get("shares") and c.get("status") != "trashed")
 
     errors = []
     if not no_posters:
@@ -254,7 +256,7 @@ def main():
 
     def card_html(c):
         accent_game = html.escape(c["_section"], quote=True)
-        search = html.escape(f"{c['game']} {c['filename']} {c['description']} {c['date']} {c.get('status','')} {c.get('review_reason','')}".lower(), quote=True)
+        search = html.escape(f"{c['game']} {c['filename']} {c['description']} {c['date']} {c.get('status','')} {c.get('review_reason','')}{' uploaded shared link' if c.get('shares') else ''}".lower(), quote=True)
         thumb = quote(f"thumbs/{Path(c['filename']).stem}.jpg")
         video = quote(c["rel_path"].replace("\\","/"))
         is_trash = c.get("status") == "trashed"
@@ -271,17 +273,25 @@ def main():
         favbtn = "" if is_trash else (
             f'<button type="button" class="favbtn{" on" if c.get("favorite") else ""}" '
             f'title="Favorite">{"★" if c.get("favorite") else "☆"}</button>')
+        share_url = ""
+        if c.get("shares"):
+            u0 = (c.get("shares") or [{}])[0].get("url") or ""
+            if u0.startswith("http"):
+                share_url = u0
+        uploaded_badge = '<span class="upbadge">🔗 LINKED</span>' if (share_url and not is_trash) else ""
+        cardlink = (f'<a class="cardlink" href="{html.escape(share_url, quote=True)}" target="_blank" '
+                    f'rel="noopener" title="{html.escape(share_url, quote=True)}">🔗 Link</a>') if (share_url and not is_trash) else ""
         return (
             f'<article class="card{" review" if c.get("status")=="review" else ""}{" trashcard" if is_trash else ""}{" newclip" if c.get("_new") else ""}{"" if c["_exists"] else " missing"}" '
             f'style="--accent:{section_color(c["_section"])}" '
-            f'data-id="{c["id"]}" data-game="{accent_game}" data-status="{html.escape(c.get("status","sorted"), quote=True)}" data-new="{"1" if c.get("_new") else "0"}" data-fav="{"1" if c.get("favorite") else "0"}" data-playlists="{",".join(pl_membership.get(c["id"], []))}" data-shares="{html.escape(json.dumps(c.get("shares") or []), quote=True)}" '
+            f'data-id="{c["id"]}" data-game="{accent_game}" data-status="{html.escape(c.get("status","sorted"), quote=True)}" data-new="{"1" if c.get("_new") else "0"}" data-fav="{"1" if c.get("favorite") else "0"}" data-uploaded="{"1" if share_url else "0"}" data-playlists="{",".join(pl_membership.get(c["id"], []))}" data-shares="{html.escape(json.dumps(c.get("shares") or []), quote=True)}" '
             f'data-epoch="{c["_epoch"]}" data-duration="{int(c.get("duration") or 0)}" data-name="{html.escape(c["filename"].lower(), quote=True)}" '
             f'data-search="{search}" data-video="{video}" data-title="{html.escape(c["filename"], quote=True)}" '
             f'data-desc="{html.escape(c["description"], quote=True)}" '
             f'data-meta="{html.escape(c["game"]+" · "+c["date"]+" · "+fmt_dur(c.get("duration"))+" · "+fmt_size(c.get("size")), quote=True)}">'
             f'<div class="thumbwrap"><img loading="lazy" src="{thumb}" alt="">'
-            f'<span class="dur">{fmt_dur(c.get("duration"))}</span><span class="play">▶</span>{review_badge}{missing_badge}{new_badge}{delbtn}</div>'
-            f'<div class="body"><div class="meta"><span class="badge">{html.escape(c["_section"])}</span><span>{html.escape(c["date"])}</span>{favbtn}</div>'
+            f'<span class="dur">{fmt_dur(c.get("duration"))}</span><span class="play">▶</span>{review_badge}{missing_badge}{new_badge}{uploaded_badge}{delbtn}</div>'
+            f'<div class="body"><div class="meta"><span class="badge">{html.escape(c["_section"])}</span><span>{html.escape(c["date"])}</span>{favbtn}{cardlink}</div>'
             f'<p class="desc">{html.escape(c["description"])}</p>'
             f'<p class="file" title="{html.escape(c["filename"], quote=True)}">{html.escape(c["filename"])}</p>'
             f'{panel}</div></article>'
@@ -317,7 +327,11 @@ def main():
         return (f'<div class="pl-row" draggable="true" data-drag-type="game" data-drag-key="{html.escape(g, quote=True)}" style="--accent:{col}"><span class="grip" title="Drag to reorder">⠿</span>{btn}'
                 f'<label class="color-swatch" title="Category color"><input type="color" class="game-color" '
                 f'data-game="{html.escape(g, quote=True)}" value="{col}"><span class="swdot"></span></label></div>')
-    filter_btns = "".join(nav_button(g) for g in present)
+    filter_btns = "".join(nav_button(g) for g in present if g != "Trash")
+    filter_btns += (f'<button class="fbtn" data-filter="Uploaded" style="--accent:{section_color("Uploaded")}">'
+                    f'☁ Uploaded ({uploaded_count})</button>')
+    if trashed:
+        filter_btns += nav_button("Trash")
 
     display_ids = {c["id"] for c in display}
     playlist_buttons = f'<button class="fbtn" data-filter="Favorites" style="--accent:#fbbf24">★ Favorites ({fav_count})</button>'
@@ -446,6 +460,9 @@ footer{color:var(--dim2);font-size:12px;margin-top:36px;border-top:1px solid var
 #lbfallback{display:none;padding:26px;text-align:center;color:var(--dim)}
 #lbfallback a{color:#f59e0b}
 .newbadge{position:absolute;top:10px;right:10px;background:linear-gradient(90deg,#22c55e,#38bdf8);color:#06121f;font:800 11px 'Inter',sans-serif;letter-spacing:.08em;padding:4px 10px;border-radius:999px;box-shadow:0 4px 14px rgba(34,197,94,.45);z-index:3}
+.upbadge{position:absolute;left:10px;bottom:10px;background:#22d3ee;color:#06202b;font:800 11px 'Inter',sans-serif;letter-spacing:.08em;padding:4px 10px;border-radius:999px;z-index:3}
+.cardlink{margin-left:auto;color:#67e8f9;text-decoration:none;font:700 12px 'Inter',sans-serif}
+.cardlink:hover{text-decoration:underline}
 .card.newclip{border-color:#22c55e;animation:newpulse 2.2s ease-in-out 3}
 @keyframes newpulse{0%,100%{box-shadow:0 0 0 1px #22c55e55,0 12px 34px -12px #22c55e77}50%{box-shadow:0 0 0 3px #22c55eaa,0 16px 44px -10px #22c55ecc}}
 .newcount{color:#22c55e;font-family:'Inter',sans-serif;font-size:13px;font-weight:800;letter-spacing:.06em}
@@ -479,7 +496,6 @@ footer{color:var(--dim2);font-size:12px;margin-top:36px;border-top:1px solid var
 #confirmModal.open{display:flex}
 .cm-box{background:var(--panel2);border:1px solid #ef444466;border-radius:16px;padding:22px 24px;width:min(480px,92vw);box-shadow:0 30px 80px rgba(0,0,0,.6)}
 .cm-box p{margin:0 0 16px;font-size:15px;line-height:1.5}
-#shareProvider{width:100%;margin-bottom:16px;background:rgba(255,255,255,.06);color:var(--txt);border:1px solid var(--line);border-radius:10px;padding:9px 12px;font:600 13px 'Inter',sans-serif}
 .cm-btns{display:flex;gap:10px;justify-content:flex-end}
 .cm-btns button{font:700 13px 'Inter',sans-serif;border-radius:999px;padding:9px 18px;cursor:pointer;background:transparent;color:var(--txt);border:1px solid var(--line)}
 .cm-btns button.danger{background:#ef4444;border-color:#ef4444;color:#fff}
@@ -626,7 +642,7 @@ __SECTIONS__
 </div></div>
 <div id="activityPill" class="activity-pill" hidden><span class="spin"></span><span id="activityText">Sorting…</span><span id="activityPct"></span></div>
 <div id="toast"></div>
-<div id="confirmModal"><div class="cm-box"><p id="confirmMsg"></p><select id="shareProvider" hidden><option value="auto">Auto — fastest playable (Catbox)</option><option value="catbox">Catbox — instant direct MP4</option><option value="streamable">Streamable — watch page (needs account, slower processing)</option></select><div class="cm-btns"><button id="confirmNo" type="button">Cancel</button><button id="confirmYes" type="button" class="danger">Confirm</button></div></div></div>
+<div id="confirmModal"><div class="cm-box"><p id="confirmMsg"></p><div class="cm-btns"><button id="confirmNo" type="button">Cancel</button><button id="confirmYes" type="button" class="danger">Confirm</button></div></div></div>
 <div id="lightbox" role="dialog" aria-modal="true">
  <div class="lb-inner">
   <div class="lb-stage">
@@ -680,6 +696,7 @@ function apply(){
     let okG;
     if(game==='All') okG=true;
     else if(game==='Favorites') okG=c.dataset.fav==='1';
+    else if(game==='Uploaded') okG=c.dataset.uploaded==='1';
     else if(game.startsWith('Playlist:')) okG=(c.dataset.playlists||'').split(',').includes(game.slice(9));
     else okG=c.dataset.game===game;
     const okQ = !q || c.dataset.search.includes(q);
@@ -857,22 +874,17 @@ function animateToTrash(card, done){
   setTimeout(()=>{ trashBtn.classList.remove('lid-open','bump'); if(done) done(); },800);
 }
 let confirmResolve=null;
-function confirmModal(msg, yesLabel, withProvider){
+function confirmModal(msg, yesLabel){
   return new Promise(res=>{
     confirmResolve=res;
     document.getElementById('confirmMsg').textContent=msg;
     document.getElementById('confirmYes').textContent=yesLabel||'Confirm';
-    document.getElementById('shareProvider').hidden=!withProvider;
     document.getElementById('confirmModal').classList.add('open');
   });
 }
 function closeConfirm(v){
   document.getElementById('confirmModal').classList.remove('open');
-  if(confirmResolve){
-    const r=confirmResolve; confirmResolve=null;
-    const sel=document.getElementById('shareProvider');
-    r(v ? (!sel.hidden ? sel.value : true) : false);
-  }
+  if(confirmResolve){ const r=confirmResolve; confirmResolve=null; r(v); }
 }
 document.getElementById('confirmYes').addEventListener('click',()=>closeConfirm(true));
 document.getElementById('confirmNo').addEventListener('click',()=>closeConfirm(false));
@@ -1121,7 +1133,8 @@ function renderShares(list){
   const cp=document.createElement('button'); cp.type='button'; cp.className='chipbtn'; cp.textContent='Copy link';
   cp.addEventListener('click',async()=>{ try{ await navigator.clipboard.writeText(s.url); showToast('Share link copied.'); }catch(e){ showToast(s.url); } });
   const meta=document.createElement('span'); meta.className='lb-share-meta';
-  meta.textContent=(s.provider||'')+(s.compressed?' · compressed':'')+(s.shared_at?(' · '+String(s.shared_at).slice(0,10)):'');
+  const parts=[]; if(s.compressed) parts.push('compressed'); if(s.shared_at) parts.push(String(s.shared_at).slice(0,10));
+  meta.textContent=parts.join(' · ');
   lbShareBox.appendChild(a); lbShareBox.appendChild(cp); lbShareBox.appendChild(meta);
 }
 let sharePoll=null;
@@ -1135,7 +1148,17 @@ async function pollShare(clipId){
         clearInterval(sharePoll); sharePoll=null; setSortUI(false,0,'');
         try{ await navigator.clipboard.writeText(job.url); }catch(e){}
         showToast('Share link ready: '+job.url);
-        if(job.share){ currentShares=[job.share,...currentShares.filter(x=>x.url!==job.share.url)]; renderShares(currentShares); if(current) current.dataset.shares=JSON.stringify(currentShares); }
+        if(job.share){
+          currentShares=[job.share,...currentShares.filter(x=>x.url!==job.share.url)]; renderShares(currentShares);
+          if(current && +current.dataset.id===clipId){
+            current.dataset.shares=JSON.stringify(currentShares);
+            const wasUploaded=current.dataset.uploaded==='1';
+            current.dataset.uploaded='1';
+            if(!current.querySelector('.upbadge')){ const b=document.createElement('span'); b.className='upbadge'; b.textContent='🔗 LINKED'; const tw=current.querySelector('.thumbwrap'); if(tw) tw.appendChild(b); }
+            if(!current.querySelector('.cardlink') && job.share.url){ const a=document.createElement('a'); a.className='cardlink'; a.href=job.share.url; a.target='_blank'; a.rel='noopener'; a.title=job.share.url; a.textContent='🔗 Link'; const mt=current.querySelector('.meta'); if(mt) mt.appendChild(a); }
+            if(!wasUploaded){ const upBtn=document.querySelector('.fbtn[data-filter="Uploaded"]'); if(upBtn){ const m=upBtn.textContent.match(/\\((\\d+)\\)/); if(m) upBtn.textContent='☁ Uploaded ('+(+m[1]+1)+')'; } }
+          }
+        }
       } else if(job.status==='failed'){
         clearInterval(sharePoll); sharePoll=null; setSortUI(false,0,'');
         showToast('Sharing failed: '+job.error, true);
@@ -1196,7 +1219,7 @@ function step(d){
   openLb(vis[(i+d+vis.length)%vis.length]);
 }
 cards.forEach(c=>c.addEventListener('click',e=>{
-  if(e.target.closest('.review-panel')||e.target.closest('.delbtn')||e.target.closest('.trash-panel')) return;
+  if(e.target.closest('.review-panel')||e.target.closest('.delbtn')||e.target.closest('.trash-panel')||e.target.closest('a')) return;
   openLb(c);
 }));
 document.getElementById('lbclose').addEventListener('click',closeLb);
@@ -1233,11 +1256,11 @@ lbShare.addEventListener('click',async ()=>{
     showToast('Open this page via the Clip Vault desktop shortcut to share clips.', true);
     return;
   }
-  const provider=await confirmModal('Upload a browser-friendly MP4 copy of this clip to a free host? Anyone with the link can watch it right in their browser (Discord embeds it too). Your original stays at home.','Share clip',true);
-  if(!provider) return;
+  const ok=await confirmModal('Upload a browser-friendly MP4 copy of this clip to Catbox? Anyone with the link can watch it right in their browser (Discord embeds it too). Your original stays at home.','Share clip');
+  if(!ok) return;
   try{
     setSortUI(true,5,'Starting share…',null);
-    const r=await fetch('/api/share',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:clipId, provider:provider})});
+    const r=await fetch('/api/share',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:clipId})});
     const j=await r.json().catch(()=>({ok:false,message:'bad response (HTTP '+r.status+')'}));
     if(!j.ok) throw new Error(j.message||j.error||('HTTP '+r.status));
     showToast(j.message||'Sharing started…');

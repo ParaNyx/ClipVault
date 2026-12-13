@@ -133,7 +133,7 @@ def sort_status(jid):
 SHARE_JOBS = {}
 SHARE_LOCK = threading.Lock()
 
-def _share_worker(clip_id, provider="auto"):
+def _share_worker(clip_id):
     with SHARE_LOCK:
         job = SHARE_JOBS[clip_id]
         job["status"] = "running"
@@ -144,16 +144,14 @@ def _share_worker(clip_id, provider="auto"):
             rec = next((c for c in lib["clips"] if c["id"] == clip_id), None)
             if rec is None:
                 raise ValueError(f"no such clip id {clip_id}")
-            share = share_mod.share_record(rec, progress_cb=cb, provider=provider)
+            share = share_mod.share_record(rec, progress_cb=cb)
             subprocess.run([sys.executable, str(TOOLS/"build_index.py")],
                            capture_output=True, text=True, timeout=900)
             job.update(status="done", progress=100, phase="Done", url=share["url"], share=share, error=None)
         except Exception as e:
             job.update(status="failed", phase="Failed", error=str(e))
 
-def start_share(clip_id, provider="auto"):
-    if provider not in ("auto", "catbox", "streamable", "litterbox"):
-        return {"ok": False, "message": f"unknown share provider {provider!r}"}
+def start_share(clip_id):
     lib = apply_review._load_lib()
     if not any(c["id"] == clip_id for c in lib["clips"]):
         return {"ok": False, "message": f"no such clip id {clip_id}"}
@@ -162,10 +160,10 @@ def start_share(clip_id, provider="auto"):
         if existing and existing["status"] in ("queued", "running"):
             return {"ok": True, "started": False, "running": True, "clip_id": clip_id,
                     "message": "Sharing already in progress for this clip."}
-        SHARE_JOBS[clip_id] = {"clip_id": clip_id, "provider": provider, "status": "queued", "phase": "Queued", "progress": 0,
+        SHARE_JOBS[clip_id] = {"clip_id": clip_id, "status": "queued", "phase": "Queued", "progress": 0,
                                 "started_at": datetime.now().isoformat(timespec="seconds"),
                                 "url": None, "error": None, "share": None}
-    threading.Thread(target=_share_worker, args=(clip_id, provider), daemon=True).start()
+    threading.Thread(target=_share_worker, args=(clip_id,), daemon=True).start()
     return {"ok": True, "started": True, "clip_id": clip_id,
             "message": "Sharing started — compressing and uploading…"}
 
@@ -315,7 +313,12 @@ class Handler(BaseHTTPRequestHandler):
                 clip_id = data.get("id")
                 if not isinstance(clip_id, int):
                     raise ValueError("missing integer clip id")
-                result = start_share(clip_id, str(data.get("provider") or "auto"))
+                # Catbox is the only provider now. A legacy "provider" field
+                # is tolerated only for "auto"/"catbox" (cached pages).
+                provider = data.get("provider")
+                if provider not in (None, "auto", "catbox"):
+                    raise ValueError(f"unknown share provider {provider!r} (Catbox only)")
+                result = start_share(clip_id)
                 self._send_json(200 if result.get("ok") else 400, result)
             except ValueError as e:
                 self._send_json(400, {"ok": False, "error": str(e)})
