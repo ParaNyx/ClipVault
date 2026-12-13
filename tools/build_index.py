@@ -553,6 +553,8 @@ h2::before{content:counter(sec,decimal-leading-zero);font-family:'JetBrains Mono
 .sstat b{color:var(--txt);font-family:'JetBrains Mono',monospace;font-size:12px;font-variant-numeric:tabular-nums}
 .side-games{margin:2px 0 0;font-family:'JetBrains Mono',monospace;font-size:11px;line-height:1.7;color:var(--dim2)}
 .side-foot{margin-top:auto;font-size:11.5px;line-height:1.65;color:var(--dim2)}
+.side-foot a{color:var(--dim);text-decoration:none}
+.side-foot a:hover{color:#4ade80}
 .kbd{display:inline-block;border:1px solid var(--line);border-bottom-width:2px;border-radius:5px;padding:0 5px;font-family:'JetBrains Mono',monospace;font-size:10.5px;color:var(--dim);background:rgba(255,255,255,.04)}
 .content{min-width:0;padding-top:4px}
 .mainbar{position:sticky;top:0;z-index:6;display:flex;gap:10px;align-items:center;background:rgba(10,13,20,.68);backdrop-filter:blur(16px) saturate(1.4);-webkit-backdrop-filter:blur(16px) saturate(1.4);box-shadow:0 12px 34px -18px rgba(0,0,0,.85);padding:12px 2px;margin-bottom:4px;border-bottom:1px solid var(--line)}
@@ -631,7 +633,7 @@ input,textarea,select{cursor:auto}
 <p class="side-games">__GAMES__</p>
 </div>
 <div class="nyan-wrap"><img class="nyan-cat" src="assets/nyan-cat.gif" alt="Nyan Cat"></div>
-<p class="side-foot">OBS → _inbox → Sort button.<br>Unclear clips wait in Review.<br><span class="kbd">/</span> search · <span class="kbd">←</span><span class="kbd">→</span> in player</p>
+<p class="side-foot">OBS → _inbox → Sort button.<br>Unclear clips wait in Review.<br><span class="kbd">/</span> search · <span class="kbd">←</span><span class="kbd">→</span> in player<br><a href="https://github.com/ParaNyx" target="_blank" rel="noopener">Made by ParaNyx 🪵</a></p>
 </aside>
 <main class="content">
 <div class="mainbar">
