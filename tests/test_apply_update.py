@@ -120,5 +120,17 @@ class TestMainEntryAndRollbackHelpers(unittest.TestCase):
             self.assertFalse((repo / "tools/new.py").is_file())
 
 
+class TestInvalidateIndex(unittest.TestCase):
+    def test_removes_generated_index_only(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            (repo / "index.html").write_text("stale", encoding="utf-8")
+            (repo / "library.json").write_text("keep", encoding="utf-8")
+            self.assertTrue(apply_update.invalidate_generated_index(repo))
+            self.assertFalse((repo / "index.html").exists())
+            self.assertTrue((repo / "library.json").exists())
+            self.assertFalse(apply_update.invalidate_generated_index(repo))
+
+
 if __name__ == "__main__":
     unittest.main()
