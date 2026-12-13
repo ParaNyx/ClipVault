@@ -45,7 +45,7 @@ def inbox_status():
             age = now - p.stat().st_mtime
             (ready if age >= MIN_AGE_SEC else writing).append(
                 {"name": p.name, "size": p.stat().st_size, "age_sec": round(age, 1)})
-    return {"ready": ready, "writing": writing}
+    return {"ready": ready, "writing": writing, "opencode_available": find_opencode_cli() is not None}
 
 def find_opencode_cli():
     w = shutil.which("opencode")
@@ -220,7 +220,7 @@ def start_sort_job():
         exe = find_opencode_cli()
         if not exe:
             return {"ok": False, "started": False,
-                    "message": "opencode CLI not found (looked on PATH and in the OpenCode desktop install)."}
+                    "message": "opencode CLI not found - install the free OpenCode desktop app from opencode.ai, open it once to configure a model provider, then restart Clip Vault. Manual Review approval works without it."}
         JOB_SEQ[0] += 1
         jid = f"job{JOB_SEQ[0]}-{datetime.now():%H%M%S}"
         runs = TOOLS/"runs"; runs.mkdir(parents=True, exist_ok=True)
