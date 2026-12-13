@@ -1,0 +1,6 @@
+# CODEOWNERS - these owners are automatically requested to review PRs
+# touching any file. This does not block merging by itself; an approval
+# is only required if branch protection opts in later.
+# Shared PR workflow agreed by @ParaNyx and @ssttqqrr:
+# https://github.com/ParaNyx/ClipVault/issues/1
+* @ParaNyx @ssttqqrr
