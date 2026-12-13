@@ -72,10 +72,10 @@ if ($ocCmd) {
     if ($found) {
         Write-Output "Sorter model available: $found"
     } else {
-        Write-Warning "OpenCode found, but none of ClipVault's preferred free vision models are in its catalog. Automatic sorting needs a model with image input + tool use (text-only models such as Big Pickle cannot sort clips). Open OpenCode and select a vision-capable model, or set CLIPVAULT_SORTER_MODEL to a provider/model you have configured."
+        Write-Warning "OpenCode found, but none of ClipVault's preferred free vision models are in its catalog. Automatic sorting needs a model with image input + tool use (text-only models such as Big Pickle cannot sort clips). Open OpenCode and select a vision-capable model, or set CLIPVAULT_SORTER_MODEL to a provider/model you have configured. You may first need to sign in to OpenCode (free console account) or connect a provider there."
     }
 } else {
-    Write-Warning "OpenCode could not be installed automatically. Install the free OpenCode desktop app from https://opencode.ai, open it once to configure a model provider, then re-run Install.bat. Browsing, manual Review approval, sharing and updates work without it."
+    Write-Warning "OpenCode could not be installed automatically. Install the free OpenCode desktop app from https://opencode.ai, open it once to sign in (free console account) or configure a model provider, then re-run Install.bat. Browsing, manual Review approval, sharing and updates work without it."
 }
 
 # Fresh skeleton library database if this is a brand-new install

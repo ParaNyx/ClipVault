@@ -285,7 +285,7 @@ def start_sort_job():
         exe = find_opencode_cli()
         if not exe:
             return {"ok": False, "started": False,
-                    "message": "opencode CLI not found - install the free OpenCode desktop app from opencode.ai, open it once to configure a model provider, then restart Clip Vault. Manual Review approval works without it."}
+                    "message": "opencode CLI not found - install the free OpenCode desktop app from opencode.ai, open it once to sign in (free console account) or configure a model provider, then restart Clip Vault. Manual Review approval works without it."}
         JOB_SEQ[0] += 1
         jid = f"job{JOB_SEQ[0]}-{datetime.now():%H%M%S}"
         runs = TOOLS/"runs"; runs.mkdir(parents=True, exist_ok=True)
