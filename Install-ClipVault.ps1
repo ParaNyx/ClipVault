@@ -52,8 +52,19 @@ if (Test-Cmd python) {
 
 # OpenCode powers automatic Sort inbox sorting (everything else works without it)
 $ocExe = Join-Path $env:LOCALAPPDATA "Programs\ai.opencode.desktop\resources\opencode-cli.exe"
+$ocCmd = if (Test-Cmd opencode) { (Get-Command opencode).Source } else { $ocExe }
 if ((Test-Cmd opencode) -or (Test-Path -LiteralPath $ocExe)) {
-    Write-Output "OpenCode found - automatic Sort inbox is available."
+    Write-Output "OpenCode found - checking for a vision-capable sorter model..."
+    # Keep in sync with SORTER_MODEL_PREFERENCES in tools/serve_index.py
+    $sorterModels = @("opencode/muse-ember-1.1-free", "opencode/deepseek-v4.1-flash-free", "opencode/subq-savant-1.4-free", "opencode/nemotron-3.5-super-vl-free", "opencode/minimax-m3-free", "opencode/mimo-v2.5-free", "opencode/qwen3.6-plus-free", "opencode/kimi-k2.5-free", "opencode/mimo-v2.6-flash-free", "opencode/hy4-flash-free")
+    $available = @()
+    try { $available = & $ocCmd models 2>$null | ForEach-Object { $_.Trim() } } catch {}
+    $found = $sorterModels | Where-Object { $_ -in $available } | Select-Object -First 1
+    if ($found) {
+        Write-Output "Sorter model available: $found"
+    } else {
+        Write-Warning "OpenCode found, but none of ClipVault's preferred free vision models are in its catalog. Automatic sorting needs a model with image input + tool use (text-only models such as Big Pickle cannot sort clips). Open OpenCode and select a vision-capable model, or set CLIPVAULT_SORTER_MODEL to a provider/model you have configured."
+    }
 } else {
     Write-Warning "OpenCode not found - automatic Sort inbox sorting needs the free OpenCode desktop app (https://opencode.ai). Install it there, open it once to configure a model provider, then re-run Install.bat. Browsing, manual Review approval, sharing and updates work without it."
 }

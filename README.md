@@ -65,7 +65,7 @@ Your clips live in a sibling folder next to the repo:
 - **Windows 10/11**
 - **Python 3** and **ffmpeg** - `Install.bat` installs both via winget if missing
 - **Pillow** - installed by `Install.bat` (also listed in `requirements.txt`)
-- **OpenCode** (desktop app or CLI from opencode.ai) - **required for automatic Sort inbox sorting only**. Install it and configure a model provider inside it before sorting. Browsing, manual Review approval, sharing and updates all work without it; the installer warns you if it's missing and the Sort button shows "(needs OpenCode)" when it is.
+- **OpenCode** (desktop app or CLI from opencode.ai) - **required for automatic Sort inbox sorting only**, with a **vision-capable model** (image input + tool use) configured in it. Text-only models cannot sort clips (for example OpenCode's free Big Pickle default is text-only), so the sorter automatically picks a free vision-capable model from your OpenCode catalog when one is available; set `CLIPVAULT_SORTER_MODEL=provider/model` to pin your own. Browsing, manual Review approval, sharing and updates all work without OpenCode; the installer warns you if it's missing or no suitable sorter model is available, and the Sort button shows "(needs OpenCode)" when it is missing.
 - Any screen recorder that saves into `_inbox` (OBS optional)
 
 ## Sharing a clip with friends
@@ -95,11 +95,11 @@ _Maintainers:_ bump `VERSION` in `tools/clip_common.py`, tag `vX.Y.Z`, and attac
 
 - The website runs **only on your computer** (`127.0.0.1`). Nobody else can reach it.
 - **Videos are never in this repo.** The generated website (`index.html`), posters (`thumbs/`) and `descriptions.csv` are rebuilt locally on first run and are gitignored — your `CLIPS` folder stays yours. `library.json` is your local personal database (descriptions, favorites, playlists, saved share links): keep your own copy private and backed up; a fresh clone starts from an empty skeleton.
-- Nothing is uploaded anywhere except when you explicitly use **Share** on a clip. The only other network traffic is the optional update check: when the vault starts (at most once a day) or when you click **Check for updates**, the local server asks GitHub's public Releases API whether a newer Clip Vault exists. No clip data or personal info is sent — GitHub only sees the request itself (IP, User-Agent, timestamp), like any API call. If you click **Install update**, it additionally downloads that release's zip and checksum file from GitHub, verifies them, and restarts the local server.
+- Nothing is uploaded anywhere except when you explicitly use **Share** on a clip, or when you click **Sort inbox** (extracted contact-sheet frames — not full videos — are sent to the model provider configured in your OpenCode for analysis). The only other network traffic is the optional update check: when the vault starts (at most once a day) or when you click **Check for updates**, the local server asks GitHub's public Releases API whether a newer Clip Vault exists. No clip data or personal info is sent — GitHub only sees the request itself (IP, User-Agent, timestamp), like any API call. If you click **Install update**, it additionally downloads that release's zip and checksum file from GitHub, verifies them, and restarts the local server.
 
 ## Troubleshooting
 
-- **Sort inbox says OpenCode CLI not found** - automatic sorting needs the OpenCode desktop app (or its CLI on PATH) with a model provider configured. Install it from opencode.ai, open it once to set up a provider, then close every Clip Vault server window and relaunch. Manual Review approval still works without it.
+- **Sort inbox says OpenCode CLI not found** - automatic sorting needs the OpenCode desktop app (or its CLI on PATH) with a model provider configured. Install it from opencode.ai, open it once to set up a provider, then close every Clip Vault server window and relaunch. Manual Review approval still works without it. If sorting puts everything in Review or the worker cannot see frames, your OpenCode default model is probably text-only — set `CLIPVAULT_SORTER_MODEL` to a vision-capable provider/model (see Requirements).
 
 - **Sort button says "open via shortcut"** — you're viewing the page as a plain file. Use the Desktop shortcut instead so the local server is running.
 - **"Inbox is empty"** — no new recordings in `_inbox` yet, or OBS saved them somewhere else. Check the recording path in OBS settings.

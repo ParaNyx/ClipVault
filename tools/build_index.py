@@ -1093,6 +1093,7 @@ async function refreshInboxLabel(){
     const r=await fetch('/api/inbox-status'); const j=await r.json();
     const n=(j.ready||[]).length, w=(j.writing||[]).length;
     sortBtn.textContent = !j.opencode_available ? ('\u21d3 Sort inbox (needs OpenCode)') : (n ? ('\u21d3 Sort inbox ('+n+' new)') : (w ? '\u21d3 Inbox: recording\u2026' : '\u21d3 Sort inbox'));
+    sortBtn.title = j.sorter_model ? ('Sort using '+j.sorter_model) : 'Sort using your OpenCode default model (vision-capable model required)';
   }catch(e){ /* keep default label */ }
 }
 refreshInboxLabel();
