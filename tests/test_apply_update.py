@@ -132,5 +132,13 @@ class TestInvalidateIndex(unittest.TestCase):
             self.assertFalse(apply_update.invalidate_generated_index(repo))
 
 
+class TestInboxStatus(unittest.TestCase):
+    def test_reports_opencode_availability(self):
+        import serve_index
+        status = serve_index.inbox_status()
+        self.assertIn("opencode_available", status)
+        self.assertIsInstance(status["opencode_available"], bool)
+
+
 if __name__ == "__main__":
     unittest.main()

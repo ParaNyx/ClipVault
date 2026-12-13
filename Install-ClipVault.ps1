@@ -50,6 +50,14 @@ if (Test-Cmd python) {
     }
 }
 
+# OpenCode powers automatic Sort inbox sorting (everything else works without it)
+$ocExe = Join-Path $env:LOCALAPPDATA "Programs\ai.opencode.desktop\resources\opencode-cli.exe"
+if ((Test-Cmd opencode) -or (Test-Path -LiteralPath $ocExe)) {
+    Write-Output "OpenCode found - automatic Sort inbox is available."
+} else {
+    Write-Warning "OpenCode not found - automatic Sort inbox sorting needs the free OpenCode desktop app (https://opencode.ai). Install it there, open it once to configure a model provider, then re-run Install.bat. Browsing, manual Review approval, sharing and updates work without it."
+}
+
 # Fresh skeleton library database if this is a brand-new install
 $libJson = Join-Path $project "library.json"
 if (-not (Test-Path -LiteralPath $libJson)) {

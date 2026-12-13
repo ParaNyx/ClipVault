@@ -1092,7 +1092,7 @@ async function refreshInboxLabel(){
   try{
     const r=await fetch('/api/inbox-status'); const j=await r.json();
     const n=(j.ready||[]).length, w=(j.writing||[]).length;
-    sortBtn.textContent = n ? ('⇓ Sort inbox ('+n+' new)') : (w ? '⇓ Inbox: recording…' : '⇓ Sort inbox');
+    sortBtn.textContent = !j.opencode_available ? ('\u21d3 Sort inbox (needs OpenCode)') : (n ? ('\u21d3 Sort inbox ('+n+' new)') : (w ? '\u21d3 Inbox: recording\u2026' : '\u21d3 Sort inbox'));
   }catch(e){ /* keep default label */ }
 }
 refreshInboxLabel();
