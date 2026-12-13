@@ -198,8 +198,8 @@ Design backups live in `tools/backups/` if you ever want to roll the look back.
 
 ## What's new
 
-- **v1.2.7** - Fixed Python detection on fresh installs: the installer refreshes PATH after installing Python and falls back to standard install locations / the `py` launcher (the desktop launcher does the same), so a just-installed Python is no longer missed. Thanks Alite for testing the fresh install and bringing this to our attention.
 - **v1.2.8** - Fixed the website not refreshing after sorting finishes (no-cache headers + cache-busting reload, so the newly sorted library actually appears), and tuned sorter recognition/description instructions (full-size frame checks for HUD cues).
+- **v1.2.7** - Fixed Python detection on fresh installs: the installer refreshes PATH after installing Python and falls back to standard install locations / the `py` launcher (the desktop launcher does the same), so a just-installed Python is no longer missed. Thanks Alite for testing the fresh install and bringing this to our attention.
 - **v1.2.6** - Clean-baseline test release: version bump only, no functional changes from v1.2.5.
 - **v1.2.5** - OpenCode setup notes now mention you may need to sign in (free console account) or connect a model provider before free sorter models become available.
 - **v1.2.4** - Automatic sorting auto-selects a vision-capable model from your OpenCode catalog (text-only defaults such as Big Pickle are skipped); the installer installs the OpenCode CLI via winget when missing and checks sorter-model availability.
