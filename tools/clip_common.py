@@ -7,6 +7,37 @@ _sibling = PROJECT.parent/"CLIPS"
 LIBRARY = Path(os.environ.get("CLIPVAULT_LIBRARY") or (_sibling if _sibling.is_dir() else PROJECT)).resolve()
 ROOT = LIBRARY  # media library root (legacy alias used for clip paths)
 TOOLS = PROJECT/"tools"
+
+VERSION = "1.1.5"
+
+
+def parse_version(text):
+    """Parse 'v1.2.3' / '1.2.3' into (1, 2, 3); return None if not numeric dotted."""
+    s = (text or "").strip()
+    if s[:1] in ("v", "V"):
+        s = s[1:]
+    parts = s.split(".")
+    if not parts or any(not p.isdigit() for p in parts):
+        return None
+    return tuple(int(p) for p in parts)
+
+
+def is_newer_version(latest, current=VERSION):
+    a, b = parse_version(latest), parse_version(current)
+    if a is None or b is None:
+        return False
+    n = max(len(a), len(b))
+    a = a + (0,) * (n - len(a))
+    b = b + (0,) * (n - len(b))
+    return a > b
+
+
+def pick_release_asset(assets):
+    """Pick the downloadable ClipVault zip asset from a release's assets list."""
+    cands = [a for a in (assets or [])
+             if str(a.get("name", "")).lower().startswith("clipvault-")
+             and str(a.get("name", "")).lower().endswith(".zip")]
+    return cands[0] if cands else None
 SLUG_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 GAMES = {"DayZ", "Rob Run", "Wardogs", "Montages", "Desktop"}
 

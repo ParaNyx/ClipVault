@@ -10,6 +10,8 @@ clips ready, spawns the OpenCode worker (same prompt as Sort-New-Clips.cmd);
 GET /api/sort-status reports job progress from the run log.
 """
 import argparse, json, mimetypes, shutil, subprocess, sys, threading, time, webbrowser, glob
+import urllib.error
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse, unquote, parse_qs
@@ -23,7 +25,7 @@ VIDEO_EXTS = {".mkv", ".mp4", ".mov", ".avi", ".webm", ".m4v", ".ts", ".mts"}
 MIN_AGE_SEC = 10
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from clip_common import LIBRARY  # noqa: E402
+from clip_common import LIBRARY, VERSION, is_newer_version, pick_release_asset  # noqa: E402
 import apply_review  # noqa: E402
 import share as share_mod  # noqa: E402
 
@@ -51,6 +53,50 @@ def find_opencode_cli():
 
 JOBS = {}
 JOB_SEQ = [0]
+
+UPDATE_REPO = "ParaNyx/ClipVault"
+UPDATE_CACHE = {"at": 0.0, "data": None}
+UPDATE_TTL_SEC = 24 * 3600
+
+
+def fetch_latest_release(force=False):
+    """Check GitHub Releases for a newer Clip Vault (notify-only, phase 1).
+
+    Successful results are cached for UPDATE_TTL_SEC; manual checks pass
+    force=True. Errors are returned (not cached) so the UI can report them.
+    """
+    now = time.time()
+    if not force and UPDATE_CACHE["data"] is not None and now - UPDATE_CACHE["at"] < UPDATE_TTL_SEC:
+        return UPDATE_CACHE["data"]
+    result = {"ok": True, "current_version": VERSION, "update_available": False,
+              "latest_version": None, "release_url": None, "asset_url": None,
+              "asset_name": None, "asset_size": None, "published_at": None,
+              "checked_at": int(now)}
+    try:
+        req = urllib.request.Request(
+            f"https://api.github.com/repos/{UPDATE_REPO}/releases/latest",
+            headers={"User-Agent": f"ClipVault-Updater/{VERSION}",
+                     "Accept": "application/vnd.github+json"})
+        with urllib.request.urlopen(req, timeout=6) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+    except Exception as e:
+        result.update({"ok": False, "error": str(e)[:200]})
+        return result
+    tag = data.get("tag_name") or ""
+    result["latest_version"] = tag[1:] if tag[:1] in ("v", "V") else tag
+    result["release_url"] = data.get("html_url")
+    result["published_at"] = data.get("published_at")
+    asset = pick_release_asset(data.get("assets") or [])
+    if asset:
+        result["asset_name"] = asset.get("name")
+        result["asset_url"] = asset.get("browser_download_url")
+        result["asset_size"] = asset.get("size")
+    result["update_available"] = is_newer_version(tag, VERSION)
+    result["checked_at"] = int(now)
+    UPDATE_CACHE.update({"at": now, "data": result})
+    return result
+
+
 
 def estimate_progress(text, status):
     """Rough determinate progress from worker-log milestones."""
@@ -262,6 +308,10 @@ class Handler(BaseHTTPRequestHandler):
             jid = (parse_qs(parsed.query).get("job") or [""])[0]
             self._send_json(200, sort_status(jid))
             return
+        if parsed.path == "/api/update-status":
+            force = "force=1" in (parsed.query or "")
+            self._send_json(200, fetch_latest_release(force=force))
+            return
         if parsed.path == "/api/current-job":
             self._send_json(200, current_job())
             return
@@ -367,6 +417,10 @@ def main():
     except Exception as e:
         print(f"auto-build skipped: {e}", flush=True)
     print(f"Clip Vault serving {ROOT} at {url}  (Ctrl+C to stop)", flush=True)
+    try:
+        threading.Thread(target=fetch_latest_release, kwargs={"force": True}, daemon=True).start()
+    except Exception:
+        pass
     if args.open:
         threading.Timer(0.6, lambda: webbrowser.open(url)).start()
     try:
