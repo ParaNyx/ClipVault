@@ -1,12 +1,33 @@
 <p align="center">
   <img src="assets/banner.png" alt="Clip Vault - drop clips in the inbox, the vault sorts them" width="100%">
 </p>
+<p align="center">
+  ![Windows](https://img.shields.io/badge/Windows-10%2F11-555555?style=flat-square&logo=windows11&logoColor=white)
+  ![Python](https://img.shields.io/badge/Python-3.13-3776AB?style=flat-square&logo=python&logoColor=white)
+  ![License](https://img.shields.io/badge/License-MIT-success?style=flat-square)
+  ![Latest release](https://img.shields.io/github/v/release/ParaNyx/ClipVault?style=flat-square)
+  ![Downloads](https://img.shields.io/github/downloads/ParaNyx/ClipVault/total?style=flat-square)
+</p>
+
 
 <p align="center">**Drop clips in the inbox. The vault sorts them, names them, and writes what actually happens in them — then gets out of your way.**</p>
 
 <p align="center">Clip Vault keeps your recordings organized by game and date, and gives you a fast local website to browse, play, favorite, playlist and clean them up. Tung Tung approved. 🪵</p>
 
 ---
+
+## Screenshots
+
+<p align="center">
+  <img src="docs/demo.gif" alt="Clip Vault demo: browsing a demo library, scrolling through game sections, and opening a clip in the lightbox" width="100%">
+</p>
+
+<p align="center">
+  <img src="docs/screenshots/library.png" alt="Clip Vault library with sidebar categories, playlists and favorites" width="49%">
+  <img src="docs/screenshots/lightbox.png" alt="Clip Vault lightbox playing a clip with description, favorite and share actions" width="49%">
+</p>
+
+<p align="center"><sub>Demo library with synthetic clips. Your real clips never leave your PC - the site only runs on 127.0.0.1.</sub></p>
 
 ## Use it (the 10-second version)
 
@@ -21,7 +42,7 @@ That's it. The `.cmd` files are just the engine under the hood — you normally 
 
 ## One-time setup on a new PC (the 1-minute version)
 
-1. Download this repo as a ZIP (green **Code** button above) *or* `git clone` it, anywhere you like. **OpenCode** is only needed for the automatic sorter worker; OBS is optional — any recorder that saves into `_inbox` works.
+1. Download the [latest release](https://github.com/ParaNyx/ClipVault/releases/latest) zip, the repo ZIP (green **Code** button above), *or* `git clone` it, anywhere you like. **OpenCode** is only needed for the automatic sorter worker; OBS is optional — any recorder that saves into `_inbox` works.
 2. **Double-click `Install.bat`** — that's the whole setup. It:
    - installs **Python 3** and **ffmpeg** via `winget` if they're missing,
    - installs Pillow (`python -m pip install Pillow`),
@@ -38,6 +59,13 @@ Your clips live in a sibling folder next to the repo:
 ```
 
 (Different library location? Set the `CLIPVAULT_LIBRARY` environment variable to its path before running the installer.)
+
+## Requirements
+
+- **Windows 10/11**
+- **Python 3** and **ffmpeg** - `Install.bat` installs both via winget if missing
+- **Pillow** - installed by `Install.bat` (also listed in `requirements.txt`)
+- Any screen recorder that saves into `_inbox` (OBS optional)
 
 ## Sharing a clip with friends
 
