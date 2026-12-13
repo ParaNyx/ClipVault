@@ -1,0 +1,376 @@
+#!/usr/bin/env python3
+"""Serve the Clip Vault locally: website + review endpoint + sorter trigger.
+
+  python serve_index.py [--port 8765] [--open]
+
+Binds 127.0.0.1 only. GET serves files from <library> (with HTTP Range support
+so <video> seeking works). POST /api/review applies human review decisions
+(validated, id-based). POST /api/sort checks _inbox and, if there are finished
+clips ready, spawns the OpenCode worker (same prompt as Sort-New-Clips.cmd);
+GET /api/sort-status reports job progress from the run log.
+"""
+import argparse, json, mimetypes, shutil, subprocess, sys, threading, time, webbrowser, glob
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import urlparse, unquote, parse_qs
+from datetime import datetime
+
+PROJECT = Path(__file__).resolve().parent.parent
+ROOT = PROJECT
+TOOLS = PROJECT/"tools"
+LOCK = threading.Lock()
+VIDEO_EXTS = {".mkv", ".mp4", ".mov", ".avi", ".webm", ".m4v", ".ts", ".mts"}
+MIN_AGE_SEC = 10
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from clip_common import LIBRARY  # noqa: E402
+import apply_review  # noqa: E402
+import share as share_mod  # noqa: E402
+
+INBOX = LIBRARY/"_inbox"
+SORT_PROMPT = (f"Process new clips in {INBOX} by following "
+               f"{TOOLS/'WORKER.md'} exactly. Report a short summary when done.")
+
+def inbox_status():
+    INBOX.mkdir(parents=True, exist_ok=True)
+    now = time.time()
+    ready, writing = [], []
+    for p in sorted(INBOX.iterdir()):
+        if p.is_file() and p.suffix.lower() in VIDEO_EXTS:
+            age = now - p.stat().st_mtime
+            (ready if age >= MIN_AGE_SEC else writing).append(
+                {"name": p.name, "size": p.stat().st_size, "age_sec": round(age, 1)})
+    return {"ready": ready, "writing": writing}
+
+def find_opencode_cli():
+    w = shutil.which("opencode")
+    if w:
+        return w
+    cands = sorted(glob.glob(str(Path.home()/r"AppData\Local\Programs\ai.opencode.desktop\resources\opencode-cli.exe")))
+    return cands[0] if cands else None
+
+JOBS = {}
+JOB_SEQ = [0]
+
+def estimate_progress(text, status):
+    """Rough determinate progress from worker-log milestones."""
+    if status == "done":
+        return 100, "Done"
+    import re as _re
+    def has(pat):
+        return _re.search(pat, text) is not None
+    if "index ->" in text:
+        return 95, "Rebuilding index"
+    if has(r"c\d{3} (SORTED|REVIEW)"):
+        return 88, "Applying decisions"
+    if "decisions.json" in text:
+        return 72, "Writing decisions"
+    if has(r"Read.*c\d{3}_\d+\.jpg"):
+        return 58, "Analyzing frames"
+    if "sheet_" in text and "Read" in text:
+        return 48, "Reading contact sheets"
+    if "WORKDIR=" in text:
+        return 35, "Extracting frames"
+    if "frames:" in text:
+        return 26, "Extracting frames"
+    return 10, "Starting worker"
+
+def start_sort_job():
+    st = inbox_status()
+    if not st["ready"] and not st["writing"]:
+        return {"ok": True, "started": False, "message": "Inbox is empty — nothing to sort."}
+    if not st["ready"]:
+        names = ", ".join(w["name"] for w in st["writing"])
+        return {"ok": True, "started": False,
+                "message": f"Still being written by OBS ({names}) — try again in a few seconds."}
+    with LOCK:
+        for job in JOBS.values():
+            if job["status"] == "running":
+                return {"ok": True, "started": False, "running": True, "job_id": job["id"],
+                        "message": "A sort is already running — showing its progress."}
+        exe = find_opencode_cli()
+        if not exe:
+            return {"ok": False, "started": False,
+                    "message": "opencode CLI not found (looked on PATH and in the OpenCode desktop install)."}
+        JOB_SEQ[0] += 1
+        jid = f"job{JOB_SEQ[0]}-{datetime.now():%H%M%S}"
+        runs = TOOLS/"runs"; runs.mkdir(parents=True, exist_ok=True)
+        log_path = runs/f"website-sort-{jid}.log"
+        logf = open(log_path, "ab")
+        proc = subprocess.Popen(
+            [exe, "run", "--auto", "--title", "Clip Sorter Worker", SORT_PROMPT],
+            cwd=str(ROOT), stdin=subprocess.DEVNULL, stdout=logf, stderr=subprocess.STDOUT)
+        logf.close()
+        JOBS[jid] = {"id": jid, "proc": proc, "log_path": str(log_path),
+                     "started_at": datetime.now().isoformat(timespec="seconds"),
+                     "status": "running", "exit_code": None}
+        return {"ok": True, "started": True, "job_id": jid,
+                "message": f"Sorting {len(st['ready'])} clip(s) — the worker is looking at their frames…"}
+
+def sort_status(jid):
+    with LOCK:
+        job = JOBS.get(jid or "")
+    if job is None:
+        return {"ok": False, "error": f"unknown job {jid!r}"}
+    rc = job["proc"].poll()
+    if rc is None:
+        job["status"] = "running"
+    else:
+        job["status"] = "done" if rc == 0 else "failed"
+        job["exit_code"] = rc
+    tail = ""
+    markers_text = ""
+    try:
+        data = Path(job["log_path"]).read_bytes()
+        markers_text = data[-262144:].decode("utf-8", errors="replace")
+        tail = markers_text[-6000:]
+    except Exception:
+        pass
+    progress, phase = estimate_progress(markers_text, job["status"])
+    return {"ok": True, "job_id": jid, "status": job["status"], "exit_code": job["exit_code"],
+            "started_at": job["started_at"], "progress": progress, "phase": phase, "log_tail": tail}
+
+SHARE_JOBS = {}
+SHARE_LOCK = threading.Lock()
+
+def _share_worker(clip_id, provider="auto"):
+    with SHARE_LOCK:
+        job = SHARE_JOBS[clip_id]
+        job["status"] = "running"
+        def cb(pct, phase):
+            job["progress"] = pct; job["phase"] = phase
+        try:
+            lib = apply_review._load_lib()
+            rec = next((c for c in lib["clips"] if c["id"] == clip_id), None)
+            if rec is None:
+                raise ValueError(f"no such clip id {clip_id}")
+            share = share_mod.share_record(rec, progress_cb=cb, provider=provider)
+            subprocess.run([sys.executable, str(TOOLS/"build_index.py")],
+                           capture_output=True, text=True, timeout=900)
+            job.update(status="done", progress=100, phase="Done", url=share["url"], share=share, error=None)
+        except Exception as e:
+            job.update(status="failed", phase="Failed", error=str(e))
+
+def start_share(clip_id, provider="auto"):
+    if provider not in ("auto", "catbox", "streamable", "litterbox"):
+        return {"ok": False, "message": f"unknown share provider {provider!r}"}
+    lib = apply_review._load_lib()
+    if not any(c["id"] == clip_id for c in lib["clips"]):
+        return {"ok": False, "message": f"no such clip id {clip_id}"}
+    with SHARE_LOCK:
+        existing = SHARE_JOBS.get(clip_id)
+        if existing and existing["status"] in ("queued", "running"):
+            return {"ok": True, "started": False, "running": True, "clip_id": clip_id,
+                    "message": "Sharing already in progress for this clip."}
+        SHARE_JOBS[clip_id] = {"clip_id": clip_id, "provider": provider, "status": "queued", "phase": "Queued", "progress": 0,
+                                "started_at": datetime.now().isoformat(timespec="seconds"),
+                                "url": None, "error": None, "share": None}
+    threading.Thread(target=_share_worker, args=(clip_id, provider), daemon=True).start()
+    return {"ok": True, "started": True, "clip_id": clip_id,
+            "message": "Sharing started — compressing and uploading…"}
+
+def share_status(clip_id):
+    with SHARE_LOCK:
+        job = SHARE_JOBS.get(clip_id)
+        return {"ok": True, "job": dict(job) if job else None}
+
+def current_share():
+    with SHARE_LOCK:
+        if not SHARE_JOBS:
+            return {"ok": True, "job": None}
+        latest = list(SHARE_JOBS.values())[-1]
+        return {"ok": True, "job": dict(latest)}
+
+def current_job():
+    with LOCK:
+        if not JOBS:
+            return {"ok": True, "job": None}
+        latest = list(JOBS.values())[-1]["id"]
+    return {"ok": True, "job": sort_status(latest)}
+
+MEDIA_EXTS = {".mkv", ".mp4", ".mov", ".avi", ".webm", ".m4v", ".jpg", ".jpeg", ".png", ".gif", ".ico", ".woff2", ".html"}
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "ClipVault/1.0"
+
+    def _send_json(self, code, obj):
+        body = json.dumps(obj).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _resolve(self, url_path):
+        rel = unquote(url_path).lstrip("/")
+        if rel in ("", "index.html"):
+            rel = "index.html"
+        target = (ROOT/rel).resolve()
+        if not str(target).startswith(str(ROOT.resolve())):
+            return None
+        return target
+
+    def _serve_file(self, path):
+        size = path.stat().st_size
+        ctype = mimetypes.guess_type(str(path))[0] or "application/octet-stream"
+        range_hdr = self.headers.get("Range", "")
+        start, end, partial = 0, size - 1, False
+        if range_hdr.startswith("bytes="):
+            spec = range_hdr[6:].split(",")[0].strip()
+            a, _, b = spec.partition("-")
+            try:
+                if a == "":
+                    start = max(0, size - int(b))
+                else:
+                    start = int(a)
+                    if b:
+                        end = int(b)
+                end = min(end, size - 1)
+                partial = True
+            except ValueError:
+                partial = False
+        length = end - start + 1
+        if length <= 0:
+            self.send_error(416, "Invalid range")
+            return
+        self.send_response(206 if partial else 200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(length))
+        self.send_header("Accept-Ranges", "bytes")
+        if partial:
+            self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+        self.end_headers()
+        with open(path, "rb") as f:
+            f.seek(start)
+            remaining = length
+            while remaining > 0:
+                chunk = f.read(min(1024*1024, remaining))
+                if not chunk:
+                    break
+                self.wfile.write(chunk)
+                remaining -= len(chunk)
+
+    def do_GET(self):
+        parsed = urlparse(self.path)
+        if parsed.path == "/api/inbox-status":
+            self._send_json(200, {"ok": True, **inbox_status()})
+            return
+        if parsed.path == "/api/disk-status":
+            du = shutil.disk_usage(LIBRARY)
+            self._send_json(200, {"ok": True, "free_bytes": du.free, "total_bytes": du.total,
+                                  "used_bytes": du.used, "free_gb": f"{du.free/1e9:.1f} GB"})
+            return
+        if parsed.path == "/api/sort-status":
+            jid = (parse_qs(parsed.query).get("job") or [""])[0]
+            self._send_json(200, sort_status(jid))
+            return
+        if parsed.path == "/api/current-job":
+            self._send_json(200, current_job())
+            return
+        if parsed.path == "/api/current-share":
+            self._send_json(200, current_share())
+            return
+        if parsed.path == "/api/share-status":
+            try:
+                cid = int((parse_qs(parsed.query).get("id") or ["0"])[0])
+            except ValueError:
+                cid = 0
+            self._send_json(200, share_status(cid))
+            return
+        if parsed.path.startswith("/media/"):
+            rel = unquote(parsed.path[len("/media/"):])
+            target = (LIBRARY/rel).resolve()
+            if not str(target).startswith(str(LIBRARY.resolve())) or not target.is_file():
+                self.send_error(404, "Not found")
+                return
+            self._serve_file(target)
+            return
+        target = self._resolve(parsed.path)
+        if target is None or not target.is_file():
+            self.send_error(404, "Not found")
+            return
+        if target.suffix.lower() in MEDIA_EXTS or parsed.path in ("/", "/index.html"):
+            self._serve_file(target)
+        else:
+            self.send_error(404, "Not found")
+
+    def do_POST(self):
+        parsed = urlparse(self.path)
+        if parsed.path == "/api/sort":
+            try:
+                n = int(self.headers.get("Content-Length", "0") or 0)
+                if n:
+                    self.rfile.read(n)
+                result = start_sort_job()
+                self._send_json(200 if result.get("ok") else 500, result)
+            except ValueError as e:
+                self._send_json(400, {"ok": False, "error": str(e)})
+            except Exception as e:
+                self._send_json(500, {"ok": False, "error": f"unexpected: {e}"})
+            return
+        if parsed.path == "/api/share":
+            try:
+                n = int(self.headers.get("Content-Length", "0") or 0)
+                data = json.loads(self.rfile.read(n).decode("utf-8")) if n else {}
+                clip_id = data.get("id")
+                if not isinstance(clip_id, int):
+                    raise ValueError("missing integer clip id")
+                result = start_share(clip_id, str(data.get("provider") or "auto"))
+                self._send_json(200 if result.get("ok") else 400, result)
+            except ValueError as e:
+                self._send_json(400, {"ok": False, "error": str(e)})
+            except Exception as e:
+                self._send_json(500, {"ok": False, "error": f"unexpected: {e}"})
+            return
+        if parsed.path != "/api/review":
+            self._send_json(404, {"ok": False, "error": "unknown endpoint"})
+            return
+        try:
+            n = int(self.headers.get("Content-Length", "0"))
+            if n <= 0 or n > 1_000_000:
+                raise ValueError("bad Content-Length")
+            data = json.loads(self.rfile.read(n).decode("utf-8"))
+            decisions = data.get("decisions")
+            with LOCK:
+                results = apply_review.apply_decisions_list(decisions, rebuild=True)
+            ok = all(r["ok"] for r in results)
+            self._send_json(200 if ok else 400, {"ok": ok, "results": results})
+        except ValueError as e:
+            self._send_json(400, {"ok": False, "error": str(e)})
+        except Exception as e:
+            self._send_json(500, {"ok": False, "error": f"unexpected: {e}"})
+
+    def log_message(self, fmt, *args):
+        sys.stderr.write("[clipvault] %s\n" % (fmt % args))
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--port", type=int, default=8765)
+    ap.add_argument("--open", action="store_true", help="open browser at the vault URL")
+    args = ap.parse_args()
+    url = f"http://127.0.0.1:{args.port}/"
+    try:
+        server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
+    except OSError:
+        print(f"Clip Vault server is already running at {url}", flush=True)
+        if args.open:
+            webbrowser.open(url)
+        return 0
+    try:
+        idx = PROJECT/"index.html"; libf = PROJECT/"library.json"
+        if not idx.is_file() or (libf.is_file() and idx.stat().st_mtime < libf.stat().st_mtime):
+            print("Building Clip Vault site (first run / library changed)…", flush=True)
+            subprocess.run([sys.executable, str(TOOLS/"build_index.py")], timeout=900)
+    except Exception as e:
+        print(f"auto-build skipped: {e}", flush=True)
+    print(f"Clip Vault serving {ROOT} at {url}  (Ctrl+C to stop)", flush=True)
+    if args.open:
+        threading.Timer(0.6, lambda: webbrowser.open(url)).start()
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("\nserver stopped")
+    return 0
+
+if __name__ == "__main__":
+    sys.exit(main())

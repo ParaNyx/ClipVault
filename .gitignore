@@ -1,0 +1,24 @@
+# Media lives in the sibling CLIPS library folder — never in git.
+*.mkv
+*.mp4
+*.mov
+*.avi
+*.webm
+*.m4v
+*.ts
+*.mts
+
+# Runtime state
+tools/runs/
+tools/worker.log
+tools/last-sort.json
+tools/__pycache__/
+__pycache__/
+*.tmp
+*.pyc
+.DS_Store
+
+# Generated per-user on first run (rebuilt from library.json + media)
+thumbs/
+index.html
+descriptions.csv
