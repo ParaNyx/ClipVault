@@ -825,7 +825,7 @@ async function submitReview(payload, btn, doneLabel){
     const j=await r.json().catch(()=>({ok:false,error:'bad response (HTTP '+r.status+')'}));
     if(!r.ok || !j.ok) throw new Error((j.results&&j.results.find(x=>!x.ok)&&j.results.find(x=>!x.ok).message)||j.error||('HTTP '+r.status));
     showToast(doneLabel+' — reloading…');
-    setTimeout(()=>location.reload(),400);
+    setTimeout(()=>reloadFresh(),400);
   }catch(err){
     showToast('Could not apply: '+err.message, true);
     if(btn){ btn.disabled=false; if(old!==null) btn.textContent=old; }
@@ -1066,6 +1066,7 @@ function setSortUI(active, pct, phase, startedAt){
   }
 }
 function stopSortPolling(){ if(sortPoll){ clearInterval(sortPoll); sortPoll=null; } }
+function reloadFresh(){ location.href = location.pathname + '?t=' + Date.now(); }
 async function pollSortJob(jobId){
   stopSortPolling();
   const tick=async()=>{
@@ -1077,7 +1078,7 @@ async function pollSortJob(jobId){
       } else if(sj.status==='done'){
         stopSortPolling(); setSortUI(true, 100, 'Done', sj.started_at);
         showToast('Sorting finished — reloading…');
-        setTimeout(()=>location.reload(),700);
+        setTimeout(()=>reloadFresh(),700);
       } else if(sj.status==='failed'){
         stopSortPolling(); setSortUI(false, 0, '');
         sortBtn.disabled=false; refreshInboxLabel();
@@ -1139,7 +1140,7 @@ function pollForServerRestart(){
   let tries=0;
   const t=setInterval(async()=>{
     tries++;
-    try{ const r=await fetch('/api/update-status'); if(r.ok){ clearInterval(t); location.reload(); } }catch(e){}
+    try{ const r=await fetch('/api/update-status'); if(r.ok){ clearInterval(t); reloadFresh(); } }catch(e){}
     if(tries>45){ clearInterval(t); showToast('Update started but the server did not come back within ~90 seconds. Check _update/update-apply.log, or relaunch via the Desktop shortcut.', true); }
   },2000);
 }
