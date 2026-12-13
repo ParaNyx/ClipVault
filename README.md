@@ -1,8 +1,12 @@
-# Clip Vault
+<p align="center">
+  <img src="assets/banner.png" alt="Clip Vault - drop clips in the inbox, the vault sorts them" width="100%">
+</p>
 
-**Drop clips in the inbox. The vault sorts them, names them, and writes what actually happens in them — then gets out of your way.**
+<p align="center">**Drop clips in the inbox. The vault sorts them, names them, and writes what actually happens in them — then gets out of your way.**</p>
 
-Clip Vault keeps your recordings organized by game and date, and gives you a fast local website to browse, play, favorite, playlist and clean them up. Tung Tung approved. 🪵
+<p align="center">Clip Vault keeps your recordings organized by game and date, and gives you a fast local website to browse, play, favorite, playlist and clean them up. Tung Tung approved. 🪵</p>
+
+---
 
 ## Use it (the 10-second version)
 
