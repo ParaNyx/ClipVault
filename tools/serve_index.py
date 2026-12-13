@@ -10,6 +10,8 @@ clips ready, spawns the OpenCode worker (same prompt as Sort-New-Clips.cmd);
 GET /api/sort-status reports job progress from the run log.
 """
 import argparse, json, mimetypes, shutil, subprocess, sys, threading, time, webbrowser, glob
+import hashlib
+import os
 import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -25,7 +27,8 @@ VIDEO_EXTS = {".mkv", ".mp4", ".mov", ".avi", ".webm", ".m4v", ".ts", ".mts"}
 MIN_AGE_SEC = 10
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from clip_common import LIBRARY, VERSION, is_newer_version, pick_release_asset  # noqa: E402
+from clip_common import LIBRARY, VERSION, is_newer_version, parse_sha256sums, pick_release_asset, safe_github_url  # noqa: E402
+import apply_update as update_mod  # noqa: E402
 import apply_review  # noqa: E402
 import share as share_mod  # noqa: E402
 
@@ -56,6 +59,8 @@ JOB_SEQ = [0]
 
 UPDATE_REPO = "ParaNyx/ClipVault"
 UPDATE_CACHE = {"at": 0.0, "data": None}
+UPDATE_CACHE_LOCK = threading.Lock()
+UPDATE_LOCK = threading.Lock()
 UPDATE_TTL_SEC = 24 * 3600
 
 
@@ -66,11 +71,13 @@ def fetch_latest_release(force=False):
     force=True. Errors are returned (not cached) so the UI can report them.
     """
     now = time.time()
-    if not force and UPDATE_CACHE["data"] is not None and now - UPDATE_CACHE["at"] < UPDATE_TTL_SEC:
-        return UPDATE_CACHE["data"]
+    with UPDATE_CACHE_LOCK:
+        cached, cached_at = UPDATE_CACHE["data"], UPDATE_CACHE["at"]
+    if not force and cached is not None and now - cached_at < UPDATE_TTL_SEC:
+        return cached
     result = {"ok": True, "current_version": VERSION, "update_available": False,
               "latest_version": None, "release_url": None, "asset_url": None,
-              "asset_name": None, "asset_size": None, "published_at": None,
+              "asset_name": None, "asset_size": None, "published_at": None, "checksum_url": None,
               "checked_at": int(now)}
     try:
         req = urllib.request.Request(
@@ -79,23 +86,99 @@ def fetch_latest_release(force=False):
                      "Accept": "application/vnd.github+json"})
         with urllib.request.urlopen(req, timeout=6) as resp:
             data = json.loads(resp.read().decode("utf-8"))
+        if not isinstance(data, dict):
+            raise ValueError("unexpected GitHub response (not a JSON object)")
     except Exception as e:
         result.update({"ok": False, "error": str(e)[:200]})
         return result
     tag = data.get("tag_name") or ""
     result["latest_version"] = tag[1:] if tag[:1] in ("v", "V") else tag
-    result["release_url"] = data.get("html_url")
+    result["release_url"] = safe_github_url(data.get("html_url"), "https://github.com/ParaNyx/ClipVault/releases/")
     result["published_at"] = data.get("published_at")
-    asset = pick_release_asset(data.get("assets") or [])
+    assets = data.get("assets") or []
+    asset = pick_release_asset(assets)
     if asset:
         result["asset_name"] = asset.get("name")
-        result["asset_url"] = asset.get("browser_download_url")
+        result["asset_url"] = safe_github_url(asset.get("browser_download_url"))
         result["asset_size"] = asset.get("size")
+    for a in assets:
+        if str(a.get("name", "")).upper() == "SHA256SUMS.TXT":
+            result["checksum_url"] = safe_github_url(a.get("browser_download_url"))
+            break
     result["update_available"] = is_newer_version(tag, VERSION)
     result["checked_at"] = int(now)
-    UPDATE_CACHE.update({"at": now, "data": result})
+    with UPDATE_CACHE_LOCK:
+        UPDATE_CACHE.update({"at": now, "data": result})
     return result
 
+
+
+def _download_file(url, dest):
+    req = urllib.request.Request(url, headers={"User-Agent": f"ClipVault-Updater/{VERSION}"})
+    with urllib.request.urlopen(req, timeout=120) as resp, open(dest, "wb") as out:
+        shutil.copyfileobj(resp, out)
+
+
+def start_update_apply(port=8765):
+    if not UPDATE_LOCK.acquire(blocking=False):
+        return {"ok": False, "error": "an update is already in progress"}
+    try:
+        return _start_update_apply_locked(port=port)
+    finally:
+        UPDATE_LOCK.release()
+
+
+def _start_update_apply_locked(port=8765):
+    """Phase 2: download + verify the latest release, then hand over to the
+    detached updater (tools/apply_update.py) which swaps files and restarts
+    this server. This process exits shortly after spawning the updater."""
+    info = fetch_latest_release(force=False)
+    if not info.get("ok"):
+        return {"ok": False, "error": info.get("error") or "update check failed"}
+    if not info.get("update_available"):
+        return {"ok": False, "error": "no update available"}
+    asset_url, checksum_url = info.get("asset_url"), info.get("checksum_url")
+    asset_name, latest = info.get("asset_name"), info.get("latest_version")
+    if not asset_url or not checksum_url:
+        return {"ok": False, "error": "latest release is missing its zip or SHA256SUMS.txt asset"}
+    upd_dir = PROJECT / "_update"
+    upd_dir.mkdir(exist_ok=True)
+    zip_path = upd_dir / f"download-{latest}.zip"
+    sums_path = upd_dir / "SHA256SUMS.txt"
+    try:
+        _download_file(asset_url, zip_path)
+        _download_file(checksum_url, sums_path)
+        expected = parse_sha256sums(sums_path.read_text(encoding="utf-8", errors="replace")).get(asset_name)
+        if not expected:
+            return {"ok": False, "error": f"no checksum for {asset_name} in SHA256SUMS.txt"}
+        digest = hashlib.sha256(zip_path.read_bytes()).hexdigest()
+        if digest.lower() != expected.lower():
+            return {"ok": False, "error": "checksum mismatch - aborting update"}
+        staged = upd_dir / f"staged-{latest}"
+        if staged.exists():
+            shutil.rmtree(staged)
+        update_mod.safe_extract_zip(zip_path, staged)
+        if not (staged / "tools" / "serve_index.py").is_file():
+            return {"ok": False, "error": "downloaded zip does not look like a Clip Vault release"}
+    except Exception as e:
+        return {"ok": False, "error": str(e)[:300]}
+    backup = upd_dir / f"backup-{latest}-{int(time.time())}"
+    logfh = open(upd_dir / "update-apply.log", "ab")
+    flags = 0
+    if os.name == "nt":
+        flags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) | getattr(subprocess, "DETACHED_PROCESS", 0)
+    cmd = [sys.executable, str(TOOLS / "apply_update.py"),
+           "--repo", str(PROJECT), "--staged", str(staged), "--backup", str(backup),
+           "--port", str(port), "--expected", str(latest)]
+    try:
+        subprocess.Popen(cmd, cwd=str(PROJECT), stdin=subprocess.DEVNULL,
+                         stdout=logfh, stderr=subprocess.STDOUT,
+                         close_fds=True, creationflags=flags)
+    finally:
+        logfh.close()
+    threading.Timer(1.5, os._exit, args=[0]).start()
+    return {"ok": True, "started": True, "latest_version": latest,
+            "message": f"Update to v{latest} verified - installing and restarting..."}
 
 
 def estimate_progress(text, status):
@@ -344,6 +427,16 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         parsed = urlparse(self.path)
+        if parsed.path == "/api/update/apply":
+            try:
+                n = int(self.headers.get("Content-Length", "0") or 0)
+                if n:
+                    self.rfile.read(n)
+                result = start_update_apply(port=self.server.server_address[1])
+                self._send_json(200 if result.get("ok") else 400, result)
+            except Exception as e:
+                self._send_json(500, {"ok": False, "error": f"unexpected: {e}"})
+            return
         if parsed.path == "/api/sort":
             try:
                 n = int(self.headers.get("Content-Length", "0") or 0)

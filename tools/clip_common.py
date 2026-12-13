@@ -8,7 +8,7 @@ LIBRARY = Path(os.environ.get("CLIPVAULT_LIBRARY") or (_sibling if _sibling.is_d
 ROOT = LIBRARY  # media library root (legacy alias used for clip paths)
 TOOLS = PROJECT/"tools"
 
-VERSION = "1.1.5"
+VERSION = "1.2.0"
 
 
 def parse_version(text):
@@ -38,6 +38,24 @@ def pick_release_asset(assets):
              if str(a.get("name", "")).lower().startswith("clipvault-")
              and str(a.get("name", "")).lower().endswith(".zip")]
     return cands[0] if cands else None
+
+
+def parse_sha256sums(text):
+    """Parse SHA256SUMS.txt content into {filename: hexdigest}."""
+    out = {}
+    for line in (text or "").splitlines():
+        parts = line.strip().split()
+        if len(parts) >= 2 and len(parts[0]) == 64:
+            digest, name = parts[0].lower(), parts[-1].lstrip("*")
+            out[name] = digest
+    return out
+
+
+def safe_github_url(url, prefix="https://github.com/"):
+    """Return url only if it is an https GitHub URL with the given prefix."""
+    if isinstance(url, str) and url.startswith(prefix):
+        return url
+    return None
 SLUG_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 GAMES = {"DayZ", "Rob Run", "Wardogs", "Montages", "Desktop"}
 
