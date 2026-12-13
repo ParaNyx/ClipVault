@@ -123,6 +123,9 @@ Design backups live in `tools/backups/` if you ever want to roll the look back.
 
 ## What's new
 
+- **v1.2.3** - Sidebar footer polish: the "Made by ParaNyx" credit and version line now blend in as plain footer text instead of a separate gradient box; generated page rebuilds after updates so UI changes show up immediately.
+- **v1.2.2** - Credit and version pinned to the bottom of the sidebar; fixed the generated page going stale across in-app updates.
+- **v1.2.0** - Update checker: checks GitHub at startup (daily) and via the sidebar **Check for updates** button, with one-click **Install update** — downloads the release zip, verifies its SHA-256, backs up, swaps (excluding your `library.json`), restarts, and rolls back automatically if the new version fails its health check.
 - **v1.1.5** — New **☁ Uploaded** category collecting every clip you've shared, with the link on the card and in the lightbox. Sharing is now Catbox-only: one host, no accounts or keys, plays instantly, still with live progress.
 - **v1.1.4** — Live share progress (upload %) with resume-after-reload, one-click `Install.bat` setup.
 - **v1.1.2** — Portable launchers (work from any folder), first-run auto-build of the site.
