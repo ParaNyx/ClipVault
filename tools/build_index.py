@@ -553,7 +553,7 @@ h2::before{content:counter(sec,decimal-leading-zero);font-family:'JetBrains Mono
 .sstat b{color:var(--txt);font-family:'JetBrains Mono',monospace;font-size:12px;font-variant-numeric:tabular-nums}
 .side-games{margin:2px 0 0;font-family:'JetBrains Mono',monospace;font-size:11px;line-height:1.7;color:var(--dim2)}
 .side-foot{margin-top:14px;font-size:11.5px;line-height:1.65;color:var(--dim2)}
-.side-foot-credit{margin-top:auto;padding-top:16px;font-size:11px;line-height:1.65;color:var(--dim2);position:sticky;bottom:0;z-index:2;background:linear-gradient(180deg,transparent,var(--panel) 35%)}
+.side-foot-credit{margin-top:auto;font-size:11px;line-height:1.65;color:var(--dim2)}
 .side-foot-credit a{color:var(--dim);text-decoration:none}
 .side-foot-credit a:hover{color:#4ade80}
 .kbd{display:inline-block;border:1px solid var(--line);border-bottom-width:2px;border-radius:5px;padding:0 5px;font-family:'JetBrains Mono',monospace;font-size:10.5px;color:var(--dim);background:rgba(255,255,255,.04)}
