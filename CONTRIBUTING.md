@@ -56,7 +56,7 @@ If you change the decision schema, update `WORKER.md` and the tests together.
 
 ## Releases (maintainers)
 
-Bump `VERSION` in `tools/clip_common.py`, merge, then:
+Bump `VERSION` in `tools/clip_common.py` **in the same PR** as the docs changes — CI enforces that the README changelog's top entry, the bug-template example version, and `SECURITY.md`'s supported series all match `VERSION` (`tests/test_version_consistency.py`), and `build-release.ps1` re-checks before publishing. Merge, then:
 
 ```powershell
 .\scripts\build-release.ps1 -CreateRelease -NotesFile .\your-notes.md

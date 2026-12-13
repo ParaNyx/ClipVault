@@ -30,6 +30,9 @@ if ($clipCommon -notmatch 'VERSION\s*=\s*"([^"]+)"') { throw "Could not read VER
 $ver = $Matches[1]
 $tag = "v$ver"
 Write-Output "ClipVault version: $ver (tag $tag)"
+Write-Output "Checking version consistency (changelog, bug template, SECURITY.md)..."
+python -m unittest discover -s tests -p "test_version_consistency.py"
+if ($LASTEXITCODE -ne 0) { throw "Version surfaces are out of sync with VERSION $ver - update README changelog / bug template / SECURITY.md, then re-run" }
 
 $isGit = Test-Path (Join-Path $repoRoot ".git")
 if ($isGit -and -not $AllowDirty) {
