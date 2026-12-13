@@ -34,15 +34,23 @@ menus alt-tabs, deaths, driving, etc.). If a claim matters for the slug and
 you are not certain from the 4 frames, extract extra frames at the exact
 moment in question with ffmpeg (e.g. 50%, 97%) and look again before deciding.
 
+Contact sheets are an overview and get downscaled by the vision model - small HUD details can be lost. For any clip whose game is not immediately obvious from the sheet, open the individual frame files (`cNNN_08.jpg`, `cNNN_35.jpg`, `cNNN_60.jpg`, `cNNN_87.jpg`) at full size and inspect the corners (HUD, minimap, status icons) before deciding. If needed, crop/zoom a HUD corner from a frame with ffmpeg/PIL and look again. Do this before settling on Unknown/low confidence.
+
+Batch consistency matters: clips from the same recording session (same HUD, art style, overlays and overall look) are almost certainly the same game. If some clips in the batch are confidently identified, apply that same game at medium confidence to visually consistent ambiguous siblings instead of Unknown-ing them one by one — the human can fix a wrong category in Review far more easily than a pile of Unknowns. Only split a visually consistent group if frames genuinely conflict.
+
 Games in this library (use these exact names):
 - `DayZ` — including modded servers ("LEGACY" spawn screen, red skies,
-  status icons bottom-right). Identify by DayZ HUD/terrain/menus.
+  status icons bottom-right). Identify by DayZ HUD/terrain/menus. Key cues: compass strip along the top-center, the status-icon cross bottom-right (health/blood/hunger/thirst/temperature), inventory/backpack UI, "DayZ" menu/loading text, Cyrillic UI text on RU servers. Night/dark frames alone are not Unknown if any frame shows these cues.
+- `Panicore` — survival-horror urban exploration: flashlight-lit abandoned institutional buildings (prison/school/hospital), peeling walls, rubble, dark doorways, hiding from an AI monster in cabinets, under tables or in shadows, co-op teammates, item-hunting to escape. No minimap or cash counters like Wardogs; identify by the abandoned-building horror atmosphere and hiding gameplay (title/menu screens read PANICORE if visible).
+- `Escape from Tarkov` — raid-based extraction FPS; "Escape from Tarkov" menu/loading text, trader and raid-ready screens in menus, minimal in-raid HUD (compass at top, body-part health panel bottom-left when damaged).
+- `PUBG` (PLAYERUNKNOWN'S BATTLEGROUNDS) — battle royale; "PUBG" menu/death-screen text, minimap and killfeed top-right, distinctive helmets/backpacks, plane-drop opening.
+- `Rust` — survival sandbox; "RUST" menu text, health/food/water/radiation bars bottom-left, rock or stone tools in hand, wooden buildings and doors.
 - `Rob Run` — city/desert crime sandbox, minimap top-left, yellow Lambo often.
 - `Wardogs` — military extraction FPS, $ counters top-right, helicopter HUD.
 - `Montages` — an EDITED video (text slides, title cards, cuts). Set
   `montage_of` to `DayZ` or `Rob Run` accordingly.
 - `Desktop` — no gameplay at all (Discord, OBS, launchers, desktop apps).
-- Any other game: if the HUD/title clearly identifies a different game not listed above, use its exact name as the game (e.g. `Escape from Tarkov`) — that creates a new category automatically. Only do this when the game is clearly identifiable; otherwise Unknown.
+- Any other game: if the HUD/title clearly identifies a different game not listed above, use its exact name as the game (e.g. `Escape from Tarkov`) — that creates a new category automatically. Only do this when the game is clearly identifiable from HUD/title/menus/art style in the frames (check individual full-size frames, not just sheets). If several inbox clips clearly come from the same unlisted game (consistent HUD/art style/session look), give them all that same game name at medium confidence rather than Unknown for each — a wrong-but-consistent category is easy for the human to rename in Review, while a pile of Unknowns helps nobody. Reserve Unknown for clips with no distinguishing evidence or that conflict with each other. Before settling on Unknown for any clip, deliberately check its first and last frames at full size for a readable game title, logo or menu text — title, loading and death screens are often the clearest identification evidence in the whole batch.
 - `Unknown` — you cannot tell. This goes to review.
 
 ## Step 3 — write decisions.json in the workdir
@@ -76,7 +84,7 @@ Field rules:
 - `description`: ONE short plain sentence (about 15 words max) saying what
   happens, in simple words a friend would use ("Lambo driving, then a
   shootout"). No lists of menu items, no $ amounts or HUD trivia unless that
-  IS the clip. Mention alt-tabs/death screens only if they dominate.
+  IS the clip. Mention alt-tabs/death screens only if they dominate. Describe the action you can see, not text burned into the frame (title cards, REC overlays, captions) - reading a label is not a description. If the clip is mostly menus, a death screen or inventory, say that plainly instead of inventing gameplay. Right level of detail, e.g.: "Player crosses open ground toward a compound as shots ring out nearby." / "Lambo driving through the city, then a shootout at the intersection." / "Desktop recording of Discord announcements and spawn settings."
   Plain ASCII only (" - " instead of em dashes, straight quotes) — the
   apply scripts also sanitize, but write it clean in the first place.
 - `poster_pct`: one of 8, 35, 60, 87, 97 — the frame that best represents the
@@ -88,7 +96,7 @@ Field rules:
   - `low` — game or content is unclear, frames conflict, most of the clip is
     menus/desktop, or you are guessing. **Low confidence always goes to
     `_review`** — that is correct behaviour, not failure. Explain in
-    `review_reason` what is unclear.
+    Explain in `review_reason` what is unclear. A dark, night-time or menu-heavy clip is **not** automatically low: if any single frame clearly shows the game's HUD, terrain or UI, that is at least medium confidence for the game (the activity may still be generic). Reserve low for clips where no frame gives reliable game evidence after checking individual frames.
 - `montage_of`: only for game `Montages`; otherwise null.
 
 ## Step 4 — apply
