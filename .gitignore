@@ -22,3 +22,7 @@ __pycache__/
 thumbs/
 index.html
 descriptions.csv
+
+# Release builds (scripts/build-release.ps1)
+dist/
+_update/
