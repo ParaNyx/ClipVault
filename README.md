@@ -126,6 +126,8 @@ Design backups live in `tools/backups/` if you ever want to roll the look back.
 
 ## What's new
 
+- **v1.2.5** - OpenCode setup notes now mention you may need to sign in (free console account) or connect a model provider before free sorter models become available.
+- **v1.2.4** - Automatic sorting auto-selects a vision-capable model from your OpenCode catalog (text-only defaults such as Big Pickle are skipped); the installer installs the OpenCode CLI via winget when missing and checks sorter-model availability.
 - **v1.2.3** - Sidebar footer polish: the "Made by ParaNyx" credit and version line now blend in as plain footer text instead of a separate gradient box; generated page rebuilds after updates so UI changes show up immediately.
 - **v1.2.2** - Credit and version pinned to the bottom of the sidebar; fixed the generated page going stale across in-app updates.
 - **v1.2.0** - Update checker: checks GitHub at startup (daily) and via the sidebar **Check for updates** button, with one-click **Install update** — downloads the release zip, verifies its SHA-256, backs up, swaps (excluding your `library.json`), restarts, and rolls back automatically if the new version fails its health check.
