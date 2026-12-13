@@ -19,110 +19,180 @@
 ## Screenshots
 
 <p align="center">
-  <img src="docs/demo.gif" alt="Clip Vault demo: browsing a demo library, scrolling through game sections, and opening a clip in the lightbox" width="100%">
+  <img src="docs/demo.gif" alt="Clip Vault demo: browsing a demo collection, scrolling through game sections, and opening a clip in the lightbox" width="100%">
 </p>
 
 <p align="center">
-  <img src="docs/screenshots/library.png" alt="Clip Vault library with sidebar categories, playlists and favorites" width="49%">
+  <img src="docs/screenshots/library.png" alt="Clip Vault with sidebar categories, playlists and favorites" width="49%">
   <img src="docs/screenshots/lightbox.png" alt="Clip Vault lightbox playing a clip with description, favorite and share actions" width="49%">
 </p>
 
-<p align="center"><sub>Demo library with synthetic clips. Your real clips never leave your PC - the site only runs on 127.0.0.1.</sub></p>
+<p align="center"><sub>Demo collection with synthetic clips. Your real clips never leave your PC - the site only runs on 127.0.0.1.</sub></p>
 
-## Use it (the 10-second version)
+## Clip Vault in 20 seconds
 
-1. Double-click **Clip Vault** on your Desktop. Your browser opens the vault.
-   *(Leave the little black window open — that's the local server doing the work behind the scenes.)*
-2. Record clips into the `_inbox` folder inside your `CLIPS` library (OBS recording path, or wherever your replays land).
-3. Back on the website, hit **⇓ Sort inbox**. New clips get filed into the right game folder with a dated, descriptive name, and their category glows until you've looked at it.
-4. Anything the sorter isn't sure about waits in **Review** — open its card, pick the game (you can even invent a new category), done.
-5. Star the bangers (**★ Favorites**), build **playlists**, recolor categories, drag them into your preferred order. Clips you've already shared gather in **☁ Uploaded**, each with its link ready to open or copy. Deleted clips go to **Trash** first — restore them anytime, or purge them for good (trash also auto-empties after 30 days).
+- **Launch:** the Desktop shortcut starts a small local server on your PC and opens the vault website in your browser. That website *is* the app — sorting, reviewing, favorites, playlists, colors, sharing and updates all happen there.
+- **Record** however you like (OBS, Medal, ShareX, Game Bar…) into one folder: `CLIPS\_inbox`.
+- **Sort:** click **⇓ Sort inbox**. Clips are filed by game with a dated, descriptive name and a short description.
+- **Browse:** play, search, star favorites, build playlists, recolor/reorder categories.
+- **Share:** one click makes a browser-friendly copy and uploads it to Catbox for a direct MP4 link.
+- **Unsure clips never get guessed into place** — they wait in **Review** for your one-click decision.
 
-That's it. The `.cmd` files are just the engine under the hood — you normally never touch them.
+## Install (one time, ~1 minute)
 
-## One-time setup on a new PC (the 1-minute version)
-
-1. Download the [latest release](https://github.com/ParaNyx/ClipVault/releases/latest) zip, the repo ZIP (green **Code** button above), *or* `git clone` it, anywhere you like. **OpenCode** is only needed for the automatic sorter worker; OBS is optional — any recorder that saves into `_inbox` works.
-2. **Double-click `Install.bat`** — that's the whole setup. It:
-   - installs **Python 3** and **ffmpeg** via `winget` if they're missing,
-   - installs Pillow (`python -m pip install Pillow`),
-   - creates your media library next to the repo (below),
-   - puts the **Clip Vault** shortcut (CV icon) on your Desktop.
-3. Point your recorder at `<library>\_inbox`, double-click the **Clip Vault** shortcut, hit **Sort inbox**. Done forever.
-
-Your clips live in a sibling folder next to the repo:
+1. Download the [latest release](https://github.com/ParaNyx/ClipVault/releases/latest) zip (or the repo ZIP / `git clone`), extract it anywhere.
+2. Double-click **`Install.bat`**.
+3. Point your recorder at `CLIPS\_inbox` (the clips folder next to the app), launch via the Desktop shortcut, hit **Sort inbox**. Done.
 
 ```
 <anywhere>\
-  ClipVault\        ← this repo
-  CLIPS\            ← your clips: game folders + _inbox \ _review \ _trash
+  ClipVault\                  ← the app (this repo)
+    library.json              ← your database file: descriptions, favorites,
+                                playlists, share links. Back this up!
+  CLIPS\                      ← your clips folder (default name)
+    _inbox\                   ← record clips into here
+    DayZ\2026-12\             ← sorted clips, by game, then month
+    _review\ \ _trash\        ← unsure clips / deleted clips land here
 ```
 
-(Different library location? Set the `CLIPVAULT_LIBRARY` environment variable to its path before running the installer.)
+**Clips somewhere else?** The `CLIPS` folder above is just the *default* location. If your recordings live in a different folder, tell Clip Vault where that folder is by setting the `CLIPVAULT_LIBRARY` environment variable to its full path *before* running `Install.bat` (the name is historical — in code it means "the folder that contains `_inbox` and your game folders"). Everything else stays the same.
 
-## Requirements
+### What the installer does for you
 
-- **Windows 10/11**
-- **Python 3** and **ffmpeg** - `Install.bat` installs both via winget if missing
-- **Pillow** - installed by `Install.bat` (also listed in `requirements.txt`)
-- **OpenCode** (desktop app or CLI from opencode.ai) - **required for automatic Sort inbox sorting only**, with a **vision-capable model** (image input + tool use) configured in it. Text-only models cannot sort clips (for example OpenCode's free Big Pickle default is text-only), so the sorter automatically picks a free vision-capable model from your OpenCode catalog when one is available; set `CLIPVAULT_SORTER_MODEL=provider/model` to pin your own. Browsing, manual Review approval, sharing and updates all work without OpenCode; the installer installs the OpenCode CLI via winget if it's missing and warns you if no suitable sorter model is available after that, and the Sort button shows "(needs OpenCode)" when it is missing. Free models may require signing in to OpenCode (a free OpenCode Console account) or connecting a model provider first — if sorting reports no available sorter model, open OpenCode once, sign in / connect a provider, then restart Clip Vault.
+| Piece | Automated? |
+|---|---|
+| Python 3 + ffmpeg | Yes — via `winget` if missing |
+| Pillow (poster frames) | Yes — via `pip` |
+| OpenCode CLI | Yes — via `winget` if missing |
+| `CLIPS` folders + Desktop shortcut | Yes — created automatically |
+| OpenCode sign-in / model provider | **Manual, once** — see Sorting below |
+
+### Requirements
+
+- **Windows 10/11**, **Python 3**, **ffmpeg**, **Pillow** (installer handles all of these)
+- **OpenCode** with a **vision-capable model** (image input + tool use) — only for automatic Sort inbox (see below). Free models may require signing in to OpenCode first.
 - Any screen recorder that saves into `_inbox` (OBS optional)
+
+## How sorting works — and where OpenCode fits
+
+Sorting has two halves: local Python does **all** file operations, and a model in OpenCode only **decides** what each clip shows. The worker can never move files itself.
+
+```
+recorder → CLIPS\_inbox
+             │
+             ▼  you click "Sort inbox"
+  extract_frames.py        local Python + ffmpeg: probes each clip and
+             │             extracts 4 frames + a contact sheet per clip
+             ▼
+  OpenCode worker          a vision model looks at the contact sheets and
+             │             writes one decision per clip: game, slug
+             │             (short activity name), one-sentence description,
+             │             poster frame, confidence
+             ▼
+  apply_decisions.py       local Python: validates the decisions, then
+                           moves/renames confident clips into
+                           CLIPS\<Game>\<YYYY-MM>\, updates library.json,
+                           rebuilds the website. Low-confidence or
+                           unknown clips go to _review\ untouched.
+```
+
+So OpenCode is used for exactly one thing: **looking at frames and describing them**. Everything before and after that step is plain local Python that ships in this repo.
+
+### Which model does the sorting?
+
+Clip Vault picks the model for you, in this order:
+
+1. Your explicit override: `CLIPVAULT_SORTER_MODEL=provider/model` (see below).
+2. The first model from Clip Vault's built-in preference list that is **present in your OpenCode catalog** — all of them are free, vision-capable (image input), and tool-capable at the time of writing:
+
+   `opencode/muse-ember-1.1-free` → `opencode/deepseek-v4.1-flash-free` → `opencode/subq-savant-1.4-free` → `opencode/nemotron-3.5-super-vl-free` → `opencode/minimax-m3-free` → `opencode/mimo-v2.5-free` → `opencode/qwen3.6-plus-free` → `opencode/kimi-k2.5-free` → `opencode/mimo-v2.6-flash-free` → `opencode/hy4-flash-free`
+
+3. Otherwise, your OpenCode configured default — with a warning in the job log, because it might be a text-only model.
+
+The list is re-checked every release: if a free model is retired or changed, the sorter simply skips it and uses the next available one. The model actually used is shown in the job progress, and the Sort button's tooltip always names the resolved model. Text-only models are never selected automatically — for example, OpenCode's free Big Pickle default cannot sort clips, because it cannot see images.
+
+### Change the model yourself
+
+Set the `CLIPVAULT_SORTER_MODEL` environment variable to any `provider/model` your OpenCode has configured (use `/models` inside OpenCode to copy an exact ID). It must support **image input and tool use**. Examples:
+
+```powershell
+# PowerShell, current session only:
+$env:CLIPVAULT_SORTER_MODEL = "anthropic/claude-sonnet-5-5"
+
+# Persistent for your user (applies to new terminals / relaunched Clip Vault):
+setx CLIPVAULT_SORTER_MODEL "anthropic/claude-sonnet-5-5"
+```
+
+Close every Clip Vault server window and relaunch after changing it. Set it to `default` to go back to using your OpenCode configured default model instead of the automatic pick.
+
+## Day to day
+
+1. Double-click **Clip Vault** on your Desktop. A small black window starts the local server (stay open), and your browser opens the vault website — that's where you adjust everything: sorting, Review approvals, favorites, playlists, category colors/order, sharing and updates.
+2. Record clips into the `_inbox` folder inside your clips folder (`CLIPS`).
+3. Hit **⇓ Sort inbox**. Sorted categories glow until you've looked at them.
+4. Anything the sorter isn't sure about waits in **Review** — open its card, pick the game (or invent a new category), done.
+5. Deleted clips go to **Trash** first — restore anytime, or purge for good (trash also auto-empties after 30 days).
+
+The `.cmd` files are just the engine under the hood — you normally never touch them.
 
 ## Sharing a clip with friends
 
-Open a clip, hit **🔗 Share**, confirm — the vault makes a browser-friendly MP4 copy, uploads it to **Catbox**, and gives you a direct MP4 link that plays right in the browser and embeds in Discord. Catbox is the only host: no account, no keys, and no server-side processing wait — the link plays the instant the upload finishes. You'll see live progress the whole way (compressing → uploading %), and it verifies the returned link responds before saying "Done". Reload the page mid-share and the progress pill picks the job back up. Your original file stays untouched at home; only the copy leaves the machine, and only when you click Share.
+Open a clip, hit **🔗 Share**, confirm — Clip Vault makes a browser-friendly MP4 copy, uploads it to **Catbox** (no account/keys, plays instantly, embeds in Discord), shows live progress, and verifies the link before saying "Done". Reload mid-share and the progress pill picks the job back up; your original file stays untouched.
 
-Once a clip has been uploaded, its link is saved on the clip: it shows in the lightbox (**Copy link**), as a **🔗 Link** chip on the card, and the clip collects in the **☁ Uploaded** category in the sidebar — everything you've ever shared, in one place. Oversized clips are automatically compressed smaller until they fit Catbox's 200 MB limit.
+Uploaded clips collect in **☁ Uploaded** with their link on the card and in the lightbox. Oversized clips are auto-compressed to fit Catbox's 200 MB limit.
 
 ## Updating
 
-When the vault starts, Clip Vault checks GitHub once (at most once a day) for a newer release — or click **Check for updates** in the sidebar any time. If a new version exists, a pill appears bottom-right.
+The vault checks GitHub for a newer release when it starts (at most once a day) or when you click **Check for updates**. If one exists, a pill appears bottom-right.
 
-**Install update (recommended):** click **Install update** in the pill. Clip Vault downloads the release zip and its `SHA256SUMS.txt` from GitHub, verifies the zip's SHA-256 (a mismatch aborts before anything is written), backs up the current code under `_update/backup-*`, swaps in the new version — excluding your `library.json` and generated files — restarts itself, and health-checks the new version. If the new version doesn't come up, it rolls back automatically. Details land in `_update/update-apply.log`. Your clips live in the sibling `CLIPS` folder and are never touched by an update.
+**Install update (recommended):** downloads the release zip + `SHA256SUMS.txt`, verifies the SHA-256 (mismatch aborts), backs up the current code under `_update/backup-*`, swaps in the new version excluding `library.json` (your database file in the app folder) and generated files, restarts, and health-checks — rolling back automatically on failure (details in `_update/update-apply.log`). Your `CLIPS` folder is never touched.
 
-Manual fallback, if you'd rather do it by hand:
+Manual fallback: download the zip from the [latest release](https://github.com/ParaNyx/ClipVault/releases/latest), close the server, extract to a **new folder alongside** the old one, copy your `library.json` across (back it up!), run `Install.bat` there, launch the shortcut, then delete the old folder once confirmed.
 
-1. Open the [latest release](https://github.com/ParaNyx/ClipVault/releases/latest) and download the zip asset.
-2. Close the Clip Vault server window if it's running.
-3. Extract the zip to a **new folder alongside** your current one (e.g. `ClipVault-next`) — don't extract over your current folder.
-4. Copy your `library.json` from the old folder into the new one — that's your personal database (descriptions, favorites, playlists, share links). Back it up!
-5. Run `Install.bat` in the new folder. It sets up Python/ffmpeg/Pillow if needed and repoints the Desktop shortcut at the new folder.
-6. Double-click the **Clip Vault** shortcut. Delete the old folder once you've confirmed the new one works.
-
-_Maintainers:_ bump `VERSION` in `tools/clip_common.py`, tag `vX.Y.Z`, and attach both `ClipVault-vX.Y.Z.zip` and a `SHA256SUMS.txt` (the zip's SHA-256) to the release — the in-app installer refuses releases without a matching checksum.
+_Maintainers:_ bump `VERSION` in `tools/clip_common.py` in the same PR as the changelog entry (CI enforces it), then run `scripts/build-release.ps1 -CreateRelease -NotesFile <notes.md>` — it refuses releases without a matching checksum asset.
 
 ## Privacy, in plain words
 
 - The website runs **only on your computer** (`127.0.0.1`). Nobody else can reach it.
-- **Videos are never in this repo.** The generated website (`index.html`), posters (`thumbs/`) and `descriptions.csv` are rebuilt locally on first run and are gitignored — your `CLIPS` folder stays yours. `library.json` is your local personal database (descriptions, favorites, playlists, saved share links): keep your own copy private and backed up; a fresh clone starts from an empty skeleton.
-- Nothing is uploaded anywhere except when you explicitly use **Share** on a clip, or when you click **Sort inbox** (extracted contact-sheet frames — not full videos — are sent to the model provider configured in your OpenCode for analysis). The only other network traffic is the optional update check: when the vault starts (at most once a day) or when you click **Check for updates**, the local server asks GitHub's public Releases API whether a newer Clip Vault exists. No clip data or personal info is sent — GitHub only sees the request itself (IP, User-Agent, timestamp), like any API call. If you click **Install update**, it additionally downloads that release's zip and checksum file from GitHub, verifies them, and restarts the local server.
+- **Videos are never in this repo**, and your generated files (`index.html`, `thumbs/`, `descriptions.csv`) are rebuilt locally and gitignored. `library.json` — one file in the **app** folder, not in your clips folder — is your personal database (descriptions, favorites, playlists, share links); keep it private and backed up.
+- Nothing leaves your machine except:
+  - **Sort inbox:** contact-sheet frames (not full videos) to the model provider configured in your OpenCode.
+  - **Share:** a compressed copy of that one clip to Catbox — only when you click Share.
+  - **Update check/install:** GitHub's public Releases API (IP/User-Agent/timestamp only, like any API call; zip + checksum downloads on install).
 
-## Troubleshooting
+<details>
+<summary><b>Troubleshooting</b></summary>
 
-- **Sort inbox says OpenCode CLI not found** - automatic sorting needs the OpenCode desktop app (or its CLI on PATH) with a model provider configured. Install it from opencode.ai, open it once to set up a provider, then close every Clip Vault server window and relaunch. Manual Review approval still works without it. If sorting puts everything in Review or the worker cannot see frames, your OpenCode default model is probably text-only — set `CLIPVAULT_SORTER_MODEL` to a vision-capable provider/model (see Requirements).
-
+- **Sort inbox says OpenCode CLI not found** — automatic sorting needs the OpenCode desktop app (or CLI on PATH) with a provider configured. Install from opencode.ai, open it once to sign in / set up a provider, close every Clip Vault server window, relaunch. Manual Review approval still works without it. If sorting puts everything in Review, your default model is probably text-only — set `CLIPVAULT_SORTER_MODEL` (see above).
 - **Sort button says "open via shortcut"** — you're viewing the page as a plain file. Use the Desktop shortcut instead so the local server is running.
 - **"Inbox is empty"** — no new recordings in `_inbox` yet, or OBS saved them somewhere else. Check the recording path in OBS settings.
 - **A clip landed in Review** — that's on purpose. Open it, pick the right game (or invent one), approve. It'll file itself correctly.
 - **Changed my mind about a delete** — Trash section → Restore. Nothing is gone for good until you purge it (or 30 days pass).
 - **Buttons say "unknown endpoint" / share won't start** — an old server window is still running stale code. Close *every* Clip Vault server window and relaunch via the Desktop shortcut, then hard-refresh the page (Ctrl+F5).
-- **Share fails with "too long to share"** — even after recompressing smaller, the clip exceeds Catbox's 200 MB limit. Trim the clip shorter first, then share again.
-- **Share seems slow** — large clips compress locally first (watch the progress %), then upload. Catbox plays instantly once the upload finishes; there's no processing stage to wait on.
+- **Share fails with "too long to share"** — trim the clip shorter, then share again.
+- **Share seems slow** — large clips compress locally first (watch the progress %), then upload. Catbox plays instantly once the upload finishes.
 
-## For tinkerers
+</details>
+
+<details>
+<summary><b>For tinkerers</b></summary>
 
 | Piece | What it does |
 |---|---|
-| `tools/serve_index.py` | Local server: website, sort trigger, review/share APIs |
+| `tools/serve_index.py` | Local server: website, sort trigger, review/share/update APIs |
 | `tools/extract_frames.py` | Grabs 4 frames + metadata from inbox clips |
 | `tools/WORKER.md` | Standing instructions for the sorting worker |
-| `tools/apply_decisions.py` | Validates worker decisions, moves/renames files, updates the library |
+| `tools/apply_decisions.py` | Validates worker decisions, moves/renames files, updates `library.json` |
 | `tools/apply_review.py` | Website actions: review approvals, trash/restore/purge, favorites, playlists, colors, ordering |
 | `tools/build_index.py` | Regenerates `index.html`, posters and `descriptions.csv` from `library.json` |
 | `tools/share.py` | Compress + upload a clip to Catbox, return a share link |
-| `library.json` | Source of truth: clips, games, colors, playlists, favorites, order, share links |
+| `tools/apply_update.py` | Detached updater: swaps a verified release in and restarts (with rollback) |
+| `scripts/build-release.ps1` | Maintainer release builder: clean zip + `SHA256SUMS.txt`, optional GitHub release |
+| `library.json` | Your database file (in the app folder): clips, games, colors, playlists, favorites, order, share links |
 
 Design backups live in `tools/backups/` if you ever want to roll the look back.
+
+</details>
 
 ## What's new
 
@@ -130,6 +200,10 @@ Design backups live in `tools/backups/` if you ever want to roll the look back.
 - **v1.2.5** - OpenCode setup notes now mention you may need to sign in (free console account) or connect a model provider before free sorter models become available.
 - **v1.2.4** - Automatic sorting auto-selects a vision-capable model from your OpenCode catalog (text-only defaults such as Big Pickle are skipped); the installer installs the OpenCode CLI via winget when missing and checks sorter-model availability.
 - **v1.2.3** - Sidebar footer polish: the "Made by ParaNyx" credit and version line now blend in as plain footer text instead of a separate gradient box; generated page rebuilds after updates so UI changes show up immediately.
+
+<details>
+<summary><b>Older releases</b></summary>
+
 - **v1.2.2** - Credit and version pinned to the bottom of the sidebar; fixed the generated page going stale across in-app updates.
 - **v1.2.0** - Update checker: checks GitHub at startup (daily) and via the sidebar **Check for updates** button, with one-click **Install update** — downloads the release zip, verifies its SHA-256, backs up, swaps (excluding your `library.json`), restarts, and rolls back automatically if the new version fails its health check.
 - **v1.1.5** — New **☁ Uploaded** category collecting every clip you've shared, with the link on the card and in the lightbox. Sharing is now Catbox-only: one host, no accounts or keys, plays instantly, still with live progress.
@@ -137,3 +211,5 @@ Design backups live in `tools/backups/` if you ever want to roll the look back.
 - **v1.1.2** — Portable launchers (work from any folder), first-run auto-build of the site.
 - **v1.1.1** — Encoder auto-detection for sharing (test-encodes candidates so a listed-but-broken encoder can't fail a share).
 - **v1.1** — Clip sharing with playable links, favorites & custom playlists, per-category colors, drag-to-reorder, collapsible sidebar, live free-space, automatic creation of new game categories.
+
+</details>
