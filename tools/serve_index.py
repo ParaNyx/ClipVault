@@ -45,7 +45,10 @@ def inbox_status():
             age = now - p.stat().st_mtime
             (ready if age >= MIN_AGE_SEC else writing).append(
                 {"name": p.name, "size": p.stat().st_size, "age_sec": round(age, 1)})
-    return {"ready": ready, "writing": writing, "opencode_available": find_opencode_cli() is not None}
+    exe = find_opencode_cli()
+    sorter_model, sorter_source = resolve_sorter_model(exe) if exe else (None, "default")
+    return {"ready": ready, "writing": writing, "opencode_available": exe is not None,
+            "sorter_model": sorter_model, "sorter_model_source": sorter_source}
 
 def find_opencode_cli():
     w = shutil.which("opencode")
@@ -62,6 +65,68 @@ UPDATE_CACHE = {"at": 0.0, "data": None}
 UPDATE_CACHE_LOCK = threading.Lock()
 UPDATE_LOCK = threading.Lock()
 UPDATE_TTL_SEC = 24 * 3600
+
+SORTER_MODEL_PREFERENCES = (
+    # Ordered by sorter benchmark results on a fixed sandbox inbox
+    # (game accuracy, description style, speed) - see README/PR notes.
+    # Free + vision-capable at time of writing; intersected with the
+    # user's available catalog at runtime, so retirements degrade
+    # gracefully to the next candidate.
+    "opencode/muse-ember-1.1-free",
+    "opencode/deepseek-v4.1-flash-free",
+    "opencode/subq-savant-1.4-free",
+    "opencode/nemotron-3.5-super-vl-free",
+    "opencode/minimax-m3-free",
+    "opencode/mimo-v2.5-free",
+    "opencode/qwen3.6-plus-free",
+    "opencode/kimi-k2.5-free",
+    "opencode/mimo-v2.6-flash-free",
+    "opencode/hy4-flash-free",
+)
+SORTER_MODEL_CACHE = {"key": None, "value": (None, "default")}
+
+
+def pick_sorter_model(env_value, available):
+    """Choose the model for automatic sorting.
+
+    Returns (model_id_or_None, source). An explicit non-empty
+    CLIPVAULT_SORTER_MODEL always wins (sentinels default/none/user mean
+    "use my OpenCode default"); otherwise the first preference-list model
+    present in the user's available catalog wins; otherwise fall back to
+    the user's configured default with no --model pin.
+    """
+    env_value = (env_value or "").strip()
+    if env_value:
+        if env_value.lower() in ("default", "none", "user"):
+            return (None, "default")
+        return (env_value, "env")
+    avail = set(available or [])
+    for cand in SORTER_MODEL_PREFERENCES:
+        if cand in avail:
+            return (cand, "auto")
+    return (None, "default")
+
+
+def list_available_models(exe):
+    if not exe:
+        return []
+    try:
+        r = subprocess.run([exe, "models"], capture_output=True, text=True, timeout=20)
+        return [ln.strip() for ln in (r.stdout or "").splitlines() if ln.strip()]
+    except Exception:
+        return []
+
+
+def resolve_sorter_model(exe, force=False):
+    env_value = os.environ.get("CLIPVAULT_SORTER_MODEL", "")
+    key = (exe, env_value)
+    if not force and SORTER_MODEL_CACHE["key"] == key:
+        return SORTER_MODEL_CACHE["value"]
+    available = list_available_models(exe) if not env_value.strip() else []
+    result = pick_sorter_model(env_value, available)
+    SORTER_MODEL_CACHE.update({"key": key, "value": result})
+    return result
+
 
 
 def fetch_latest_release(force=False):
@@ -225,16 +290,23 @@ def start_sort_job():
         jid = f"job{JOB_SEQ[0]}-{datetime.now():%H%M%S}"
         runs = TOOLS/"runs"; runs.mkdir(parents=True, exist_ok=True)
         log_path = runs/f"website-sort-{jid}.log"
+        sorter_model, sorter_source = resolve_sorter_model(exe)
         logf = open(log_path, "ab")
+        logf.write(f"sorter model: {sorter_model or 'your OpenCode default'} ({sorter_source})\n".encode("utf-8"))
+        logf.flush()
+        cmd = [exe, "run"]
+        if sorter_model:
+            cmd += ["--model", sorter_model]
+        cmd += ["--auto", "--title", "Clip Sorter Worker", SORT_PROMPT]
         proc = subprocess.Popen(
-            [exe, "run", "--auto", "--title", "Clip Sorter Worker", SORT_PROMPT],
+            cmd,
             cwd=str(ROOT), stdin=subprocess.DEVNULL, stdout=logf, stderr=subprocess.STDOUT)
         logf.close()
-        JOBS[jid] = {"id": jid, "proc": proc, "log_path": str(log_path),
+        JOBS[jid] = {"id": jid, "proc": proc, "log_path": str(log_path), "model": sorter_model, "model_source": sorter_source,
                      "started_at": datetime.now().isoformat(timespec="seconds"),
                      "status": "running", "exit_code": None}
         return {"ok": True, "started": True, "job_id": jid,
-                "message": f"Sorting {len(st['ready'])} clip(s) — the worker is looking at their frames…"}
+                "message": f"Sorting {len(st['ready'])} clip(s) with {sorter_model or 'your OpenCode default'} — the worker is looking at their frames…"}
 
 def sort_status(jid):
     with LOCK:

@@ -20,12 +20,16 @@ if not defined FOUND (
 echo.
 echo  Sorting new clips - OpenCode worker starting...
 echo.
-"%OCEXE%" run --auto --title "Clip Sorter Worker" "Process new clips in %LIBRARY%\_inbox by following %~dp0tools\WORKER.md exactly. Report a short summary when done."
-if errorlevel 1 (
-  echo.
-  echo  First attempt failed - retrying with --standalone...
-  "%OCEXE%" run --standalone --auto --title "Clip Sorter Worker" "Process new clips in %LIBRARY%\_inbox by following %~dp0tools\WORKER.md exactly. Report a short summary when done."
-)
+if not defined CLIPVAULT_SORTER_MODEL set "CLIPVAULT_SORTER_MODEL=opencode/muse-ember-1.1-free"
+if "%CLIPVAULT_SORTER_MODEL%"=="default" goto :defaultmodel
+echo Using sorter model %CLIPVAULT_SORTER_MODEL% ...
+"%OCEXE%" run --model "%CLIPVAULT_SORTER_MODEL%" --auto --title "Clip Sorter Worker" "Process new clips in %LIBRARY%\_inbox by following %~dp0tools\WORKER.md exactly. Report a short summary when done."
+if not errorlevel 1 goto :done
+echo.
+echo  Pinned sorter model failed - retrying with your OpenCode default model...
+:defaultmodel
+"%OCEXE%" run --standalone --auto --title "Clip Sorter Worker" "Process new clips in %LIBRARY%\_inbox by following %~dp0tools\WORKER.md exactly. Report a short summary when done."
+:done
 echo.
 echo  Done.
 echo.

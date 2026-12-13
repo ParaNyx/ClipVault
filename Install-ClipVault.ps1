@@ -52,10 +52,30 @@ if (Test-Cmd python) {
 
 # OpenCode powers automatic Sort inbox sorting (everything else works without it)
 $ocExe = Join-Path $env:LOCALAPPDATA "Programs\ai.opencode.desktop\resources\opencode-cli.exe"
-if ((Test-Cmd opencode) -or (Test-Path -LiteralPath $ocExe)) {
-    Write-Output "OpenCode found - automatic Sort inbox is available."
+function Test-SorterModel($cmd) {
+    # Keep preference list in sync with SORTER_MODEL_PREFERENCES in tools/serve_index.py
+    $sorterModels = @("opencode/muse-ember-1.1-free", "opencode/deepseek-v4.1-flash-free", "opencode/subq-savant-1.4-free", "opencode/nemotron-3.5-super-vl-free", "opencode/minimax-m3-free", "opencode/mimo-v2.5-free", "opencode/qwen3.6-plus-free", "opencode/kimi-k2.5-free", "opencode/mimo-v2.6-flash-free", "opencode/hy4-flash-free")
+    $available = @()
+    try { $available = & $cmd models 2>$null | ForEach-Object { $_.Trim() } } catch {}
+    return ($sorterModels | Where-Object { $_ -in $available } | Select-Object -First 1)
+}
+$ocCmd = if (Test-Cmd opencode) { (Get-Command opencode).Source } elseif (Test-Path -LiteralPath $ocExe) { $ocExe }
+if (-not $ocCmd) {
+    Write-Warning "OpenCode not found - installing the OpenCode CLI via winget (automatic Sort inbox sorting needs it)..."
+    try { winget install -e --id Anomaly.OpenCode --accept-package-agreements --accept-source-agreements --disable-interactivity } catch {}
+    $env:Path = [System.Environment]::GetEnvironmentVariable("Path","Machine") + ";" + [System.Environment]::GetEnvironmentVariable("Path","User")
+    $ocCmd = if (Test-Cmd opencode) { (Get-Command opencode).Source } elseif (Test-Path -LiteralPath $ocExe) { $ocExe }
+}
+if ($ocCmd) {
+    Write-Output "OpenCode found - checking for a vision-capable sorter model..."
+    $found = Test-SorterModel $ocCmd
+    if ($found) {
+        Write-Output "Sorter model available: $found"
+    } else {
+        Write-Warning "OpenCode found, but none of ClipVault's preferred free vision models are in its catalog. Automatic sorting needs a model with image input + tool use (text-only models such as Big Pickle cannot sort clips). Open OpenCode and select a vision-capable model, or set CLIPVAULT_SORTER_MODEL to a provider/model you have configured."
+    }
 } else {
-    Write-Warning "OpenCode not found - automatic Sort inbox sorting needs the free OpenCode desktop app (https://opencode.ai). Install it there, open it once to configure a model provider, then re-run Install.bat. Browsing, manual Review approval, sharing and updates work without it."
+    Write-Warning "OpenCode could not be installed automatically. Install the free OpenCode desktop app from https://opencode.ai, open it once to configure a model provider, then re-run Install.bat. Browsing, manual Review approval, sharing and updates work without it."
 }
 
 # Fresh skeleton library database if this is a brand-new install
