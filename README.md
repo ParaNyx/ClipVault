@@ -2,11 +2,11 @@
   <img src="assets/banner.png" alt="Clip Vault - drop clips in the inbox, the vault sorts them" width="100%">
 </p>
 <p align="center">
-  <img src="https://img.shields.io/badge/Windows-10%2F11-555555?style=flat-square&amp;logo=windows11&amp;logoColor=white" alt="Windows">
-  <img src="https://img.shields.io/badge/Python-3.13-3776AB?style=flat-square&amp;logo=python&amp;logoColor=white" alt="Python">
-  <img src="https://img.shields.io/badge/License-MIT-success?style=flat-square" alt="License">
-  <img src="https://img.shields.io/github/v/release/ParaNyx/ClipVault?style=flat-square" alt="Latest release">
-  <img src="https://img.shields.io/github/downloads/ParaNyx/ClipVault/total?style=flat-square" alt="Downloads">
+  <a href="https://github.com/ParaNyx/ClipVault#requirements"><img src="https://img.shields.io/badge/Windows-10%2F11-555555?style=flat-square&amp;logo=windows11&amp;logoColor=white" alt="Windows"></a>
+  <a href="https://www.python.org/"><img src="https://img.shields.io/badge/Python-3.13-3776AB?style=flat-square&amp;logo=python&amp;logoColor=white" alt="Python"></a>
+  <a href="https://github.com/ParaNyx/ClipVault/blob/main/LICENSE"><img src="https://img.shields.io/badge/License-MIT-success?style=flat-square" alt="License"></a>
+  <a href="https://github.com/ParaNyx/ClipVault/releases/latest"><img src="https://img.shields.io/github/v/release/ParaNyx/ClipVault?style=flat-square" alt="Latest release"></a>
+  <a href="https://github.com/ParaNyx/ClipVault/releases"><img src="https://img.shields.io/github/downloads/ParaNyx/ClipVault/total?style=flat-square" alt="Downloads"></a>
 </p>
 
 
