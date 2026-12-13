@@ -503,9 +503,9 @@ def main():
             webbrowser.open(url)
         return 0
     try:
-        idx = PROJECT/"index.html"; libf = PROJECT/"library.json"
-        if not idx.is_file() or (libf.is_file() and idx.stat().st_mtime < libf.stat().st_mtime):
-            print("Building Clip Vault site (first run / library changed)…", flush=True)
+        idx = PROJECT/"index.html"; libf = PROJECT/"library.json"; build_src = TOOLS/"build_index.py"
+        if not idx.is_file() or (libf.is_file() and idx.stat().st_mtime < libf.stat().st_mtime) or (build_src.is_file() and idx.stat().st_mtime < build_src.stat().st_mtime):
+            print("Building Clip Vault site (first run / library or generator changed)…", flush=True)
             subprocess.run([sys.executable, str(TOOLS/"build_index.py")], timeout=900)
     except Exception as e:
         print(f"auto-build skipped: {e}", flush=True)

@@ -187,6 +187,16 @@ def _terminate(proc):
         pass
 
 
+def invalidate_generated_index(repo):
+    """Remove the generated site page so the relaunched server rebuilds it
+    from the updated build_index.py template instead of serving the old one."""
+    idx = Path(repo) / "index.html"
+    if idx.is_file():
+        idx.unlink()
+        return True
+    return False
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Apply a staged Clip Vault update")
     ap.add_argument("--repo", required=True)
@@ -213,6 +223,8 @@ def main(argv=None):
             return 1
         copied = copy_update(staged, repo, backup)
         log(f"copied {len(copied)} file(s); backup in {backup}")
+        if invalidate_generated_index(repo):
+            log("removed stale generated index.html (new server will rebuild it)")
         proc = launch_server(repo, args.port, log_path, open_browser=not args.no_open)
         log(f"relaunched server pid={proc.pid}; waiting for version {args.expected}")
         if wait_for_version(args.port, args.expected, timeout=90):
