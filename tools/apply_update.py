@@ -97,6 +97,19 @@ def restore_backup(backup, repo):
     return n
 
 
+def remove_new_files(copied, backup, repo):
+    """Delete files the failed update added (no backup entry = new file)."""
+    backup, repo = Path(backup), Path(repo)
+    n = 0
+    for rel in copied:
+        if not (backup / rel).is_file():
+            dst = repo / rel
+            if dst.is_file():
+                dst.unlink()
+                n += 1
+    return n
+
+
 def wait_for_port_free(port, timeout=60):
     deadline = time.time() + timeout
     while time.time() < deadline:
@@ -143,6 +156,7 @@ def wait_for_version(port, expected, timeout=90):
 
 
 def launch_server(repo, port, log_path, open_browser=True):
+    """Launch the Clip Vault server detached; returns the Popen handle."""
     repo = Path(repo)
     logfh = open(log_path, "ab")
     cmd = [sys.executable, str(repo / "tools" / "serve_index.py"), "--port", str(port)]
@@ -155,7 +169,22 @@ def launch_server(repo, port, log_path, open_browser=True):
                             stdout=logfh, stderr=subprocess.STDOUT,
                             close_fds=True, creationflags=flags)
     logfh.close()
-    return proc.pid
+    return proc
+
+
+def _terminate(proc):
+    if proc is None:
+        return
+    try:
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=10)
+    except Exception:
+        pass
 
 
 def main(argv=None):
@@ -168,9 +197,13 @@ def main(argv=None):
     ap.add_argument("--no-open", action="store_true", help="do not open a browser on relaunch")
     args = ap.parse_args(argv)
 
-    repo, staged, backup = Path(args.repo), Path(args.staged), Path(backup)
+    repo = Path(args.repo)
+    staged = Path(args.staged)
+    backup = Path(args.backup)
     log_path = backup.parent / "update-apply.log"
     log(f"start: repo={repo} staged={staged} expected={args.expected}")
+    proc = None
+    copied = []
     try:
         if not (staged / "tools" / "serve_index.py").is_file():
             log("staged tree does not look like a Clip Vault install - aborting")
@@ -180,22 +213,30 @@ def main(argv=None):
             return 1
         copied = copy_update(staged, repo, backup)
         log(f"copied {len(copied)} file(s); backup in {backup}")
-        pid = launch_server(repo, args.port, log_path, open_browser=not args.no_open)
-        log(f"relaunched server pid={pid}; waiting for version {args.expected}")
+        proc = launch_server(repo, args.port, log_path, open_browser=not args.no_open)
+        log(f"relaunched server pid={proc.pid}; waiting for version {args.expected}")
         if wait_for_version(args.port, args.expected, timeout=90):
             log("health check passed - update complete")
             return 0
-        log("health check FAILED - rolling back")
-        restore_backup(backup, repo)
-        pid = launch_server(repo, args.port, log_path, open_browser=not args.no_open)
-        log(f"rolled back; relaunched previous server pid={pid}")
+        log("health check FAILED - terminating wrong-version server and rolling back")
+        _terminate(proc)
+        proc = None
+        wait_for_port_free(args.port, timeout=30)
+        removed = remove_new_files(copied, backup, repo)
+        restored = restore_backup(backup, repo)
+        log(f"rollback: removed {removed} new file(s), restored {restored} file(s)")
+        proc = launch_server(repo, args.port, log_path, open_browser=not args.no_open)
+        log(f"rolled back; relaunched previous server pid={proc.pid}")
         return 2
     except Exception:
         log("exception during update:\n" + traceback.format_exc())
         try:
+            _terminate(proc)
+            wait_for_port_free(args.port, timeout=30)
             if backup.is_dir():
+                removed = remove_new_files(copied, backup, repo)
                 n = restore_backup(backup, repo)
-                log(f"restored {n} file(s) from backup after exception")
+                log(f"rollback after exception: removed {removed} new file(s), restored {n} file(s)")
                 launch_server(repo, args.port, log_path, open_browser=not args.no_open)
         except Exception:
             log("rollback also failed:\n" + traceback.format_exc())

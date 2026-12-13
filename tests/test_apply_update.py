@@ -90,5 +90,35 @@ class TestChecksumAndUrlHelpers(unittest.TestCase):
         self.assertIsNone(safe_github_url("https://github.com/other/repo/releases/download/x.zip", "https://github.com/ParaNyx/ClipVault/releases/"))
 
 
+class TestMainEntryAndRollbackHelpers(unittest.TestCase):
+    def test_main_missing_staged_returns_1_without_crashing(self):
+        # Regression: main() once referenced Path(backup) before assignment
+        # (UnboundLocalError) — the detached updater died instantly.
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            rc = apply_update.main([
+                "--repo", str(td / "repo"),
+                "--staged", str(td / "missing-staged"),
+                "--backup", str(td / "backup"),
+                "--port", "8799",
+                "--expected", "9.9.9",
+                "--no-open",
+            ])
+            self.assertEqual(rc, 1)
+
+    def test_remove_new_files_only_removes_unbacked_files(self):
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            repo, backup = td / "repo", td / "backup"
+            write(repo / "tools/old.py", "restored")
+            write(repo / "tools/new.py", "added by bad update")
+            write(backup / "tools/old.py", "restored")
+            removed = apply_update.remove_new_files(
+                ["tools/old.py", "tools/new.py"], backup, repo)
+            self.assertEqual(removed, 1)
+            self.assertTrue((repo / "tools/old.py").is_file())
+            self.assertFalse((repo / "tools/new.py").is_file())
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -59,6 +59,8 @@ JOB_SEQ = [0]
 
 UPDATE_REPO = "ParaNyx/ClipVault"
 UPDATE_CACHE = {"at": 0.0, "data": None}
+UPDATE_CACHE_LOCK = threading.Lock()
+UPDATE_LOCK = threading.Lock()
 UPDATE_TTL_SEC = 24 * 3600
 
 
@@ -69,8 +71,10 @@ def fetch_latest_release(force=False):
     force=True. Errors are returned (not cached) so the UI can report them.
     """
     now = time.time()
-    if not force and UPDATE_CACHE["data"] is not None and now - UPDATE_CACHE["at"] < UPDATE_TTL_SEC:
-        return UPDATE_CACHE["data"]
+    with UPDATE_CACHE_LOCK:
+        cached, cached_at = UPDATE_CACHE["data"], UPDATE_CACHE["at"]
+    if not force and cached is not None and now - cached_at < UPDATE_TTL_SEC:
+        return cached
     result = {"ok": True, "current_version": VERSION, "update_available": False,
               "latest_version": None, "release_url": None, "asset_url": None,
               "asset_name": None, "asset_size": None, "published_at": None, "checksum_url": None,
@@ -103,7 +107,8 @@ def fetch_latest_release(force=False):
             break
     result["update_available"] = is_newer_version(tag, VERSION)
     result["checked_at"] = int(now)
-    UPDATE_CACHE.update({"at": now, "data": result})
+    with UPDATE_CACHE_LOCK:
+        UPDATE_CACHE.update({"at": now, "data": result})
     return result
 
 
@@ -114,7 +119,16 @@ def _download_file(url, dest):
         shutil.copyfileobj(resp, out)
 
 
-def start_update_apply():
+def start_update_apply(port=8765):
+    if not UPDATE_LOCK.acquire(blocking=False):
+        return {"ok": False, "error": "an update is already in progress"}
+    try:
+        return _start_update_apply_locked(port=port)
+    finally:
+        UPDATE_LOCK.release()
+
+
+def _start_update_apply_locked(port=8765):
     """Phase 2: download + verify the latest release, then hand over to the
     detached updater (tools/apply_update.py) which swaps files and restarts
     this server. This process exits shortly after spawning the updater."""
@@ -155,7 +169,7 @@ def start_update_apply():
         flags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) | getattr(subprocess, "DETACHED_PROCESS", 0)
     cmd = [sys.executable, str(TOOLS / "apply_update.py"),
            "--repo", str(PROJECT), "--staged", str(staged), "--backup", str(backup),
-           "--port", "8765", "--expected", str(latest)]
+           "--port", str(port), "--expected", str(latest)]
     try:
         subprocess.Popen(cmd, cwd=str(PROJECT), stdin=subprocess.DEVNULL,
                          stdout=logfh, stderr=subprocess.STDOUT,
@@ -418,7 +432,7 @@ class Handler(BaseHTTPRequestHandler):
                 n = int(self.headers.get("Content-Length", "0") or 0)
                 if n:
                     self.rfile.read(n)
-                result = start_update_apply()
+                result = start_update_apply(port=self.server.server_address[1])
                 self._send_json(200 if result.get("ok") else 400, result)
             except Exception as e:
                 self._send_json(500, {"ok": False, "error": f"unexpected: {e}"})
