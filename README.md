@@ -2,15 +2,15 @@
   <img src="assets/banner.png" alt="Clip Vault - drop clips in the inbox, the vault sorts them" width="100%">
 </p>
 <p align="center">
-  ![Windows](https://img.shields.io/badge/Windows-10%2F11-555555?style=flat-square&logo=windows11&logoColor=white)
-  ![Python](https://img.shields.io/badge/Python-3.13-3776AB?style=flat-square&logo=python&logoColor=white)
-  ![License](https://img.shields.io/badge/License-MIT-success?style=flat-square)
-  ![Latest release](https://img.shields.io/github/v/release/ParaNyx/ClipVault?style=flat-square)
-  ![Downloads](https://img.shields.io/github/downloads/ParaNyx/ClipVault/total?style=flat-square)
+  <img src="https://img.shields.io/badge/Windows-10%2F11-555555?style=flat-square&amp;logo=windows11&amp;logoColor=white" alt="Windows">
+  <img src="https://img.shields.io/badge/Python-3.13-3776AB?style=flat-square&amp;logo=python&amp;logoColor=white" alt="Python">
+  <img src="https://img.shields.io/badge/License-MIT-success?style=flat-square" alt="License">
+  <img src="https://img.shields.io/github/v/release/ParaNyx/ClipVault?style=flat-square" alt="Latest release">
+  <img src="https://img.shields.io/github/downloads/ParaNyx/ClipVault/total?style=flat-square" alt="Downloads">
 </p>
 
 
-<p align="center">**Drop clips in the inbox. The vault sorts them, names them, and writes what actually happens in them — then gets out of your way.**</p>
+<p align="center"><strong>Drop clips in the inbox. The vault sorts them, names them, and writes what actually happens in them — then gets out of your way.</strong></p>
 
 <p align="center">Clip Vault keeps your recordings organized by game and date, and gives you a fast local website to browse, play, favorite, playlist and clean them up. Tung Tung approved. 🪵</p>
 
