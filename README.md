@@ -73,11 +73,24 @@ Open a clip, hit **🔗 Share**, confirm — the vault makes a browser-friendly 
 
 Once a clip has been uploaded, its link is saved on the clip: it shows in the lightbox (**Copy link**), as a **🔗 Link** chip on the card, and the clip collects in the **☁ Uploaded** category in the sidebar — everything you've ever shared, in one place. Oversized clips are automatically compressed smaller until they fit Catbox's 200 MB limit.
 
+## Updating
+
+When the vault starts, Clip Vault checks GitHub once (at most once a day) for a newer release — or click **Check for updates** in the sidebar any time. If a new version exists, a pill appears bottom-right with a **Download** button.
+
+To install an update:
+
+1. Click **Download** in the pill (or open the [latest release](https://github.com/ParaNyx/ClipVault/releases/latest) and download the zip asset).
+2. Close the Clip Vault server window if it's running.
+3. Extract the zip to a **new folder alongside** your current one (e.g. `ClipVault-next`) — don't extract over your current folder.
+4. Copy your `library.json` from the old folder into the new one — that's your personal database (descriptions, favorites, playlists, share links). Back it up!
+5. Run `Install.bat` in the new folder. It sets up Python/ffmpeg/Pillow if needed and repoints the Desktop shortcut at the new folder.
+6. Double-click the **Clip Vault** shortcut. Your clips live in the sibling `CLIPS` folder and are never touched by an update. Delete the old folder once you've confirmed the new one works.
+
 ## Privacy, in plain words
 
 - The website runs **only on your computer** (`127.0.0.1`). Nobody else can reach it.
 - **Videos are never in this repo.** The generated website (`index.html`), posters (`thumbs/`) and `descriptions.csv` are rebuilt locally on first run and are gitignored — your `CLIPS` folder stays yours. `library.json` is your local personal database (descriptions, favorites, playlists, saved share links): keep your own copy private and backed up; a fresh clone starts from an empty skeleton.
-- Nothing is uploaded anywhere except when you explicitly use **Share** on a clip.
+- Nothing is uploaded anywhere except when you explicitly use **Share** on a clip. The only other network traffic is the optional update check: when the vault starts (at most once a day) or when you click **Check for updates**, the local server asks GitHub's public Releases API whether a newer Clip Vault exists. No clip data or personal info is sent — GitHub only sees the request itself (IP, User-Agent, timestamp), like any API call.
 
 ## Troubleshooting
 

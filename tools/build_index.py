@@ -389,6 +389,11 @@ h1{font-family:'Space Grotesk','Inter','Segoe UI',sans-serif;font-weight:700;fon
 .sort-btn{background:linear-gradient(90deg,#22c55e,#38bdf8);color:#06121f;border:none;font:800 13.5px 'Inter',sans-serif;border-radius:999px;padding:9px 18px;cursor:pointer;box-shadow:0 4px 18px rgba(34,197,94,.35);transition:.15s}
 .sort-btn:hover{transform:translateY(-1px)}
 .sort-btn:disabled{opacity:.6;cursor:wait;transform:none}
+.update-btn{margin-top:8px;width:100%;background:var(--panel2);color:var(--txt);border:1px solid var(--line);border-radius:999px;padding:8px 12px;font:600 12.5px 'Inter',sans-serif;cursor:pointer;transition:.15s}
+.update-btn:hover{border-color:#22c55e88}
+.update-btn:disabled{opacity:.6;cursor:wait}
+.update-link{color:#4ade80;font-weight:800;text-decoration:none}
+.update-close{background:none;border:none;color:var(--dim);font-size:15px;cursor:pointer;padding:0}
 #search{background:var(--panel2);color:var(--txt);border:1px solid var(--line);border-radius:999px;padding:9px 16px;font:400 14px 'Inter',sans-serif;min-width:min(320px,80vw);outline:none}
 #search:focus{border-color:#f59e0b}
 #sort{background:var(--panel2);color:var(--txt);border:1px solid var(--line);border-radius:999px;padding:8px 12px;font:600 13.5px 'Inter',sans-serif;outline:none}
@@ -607,6 +612,7 @@ input,textarea,select{cursor:auto}
 <aside class="sidebar">
 <div class="brand"><div class="logo-tile">CV</div><div><h1>CLIP VAULT</h1><p class="brand-sub">personal clip archive · sorted by game &amp; date</p></div><button id="sidebarHide" class="icon-btn" type="button" title="Collapse sidebar">‹</button></div>
 <button id="sortBtn" class="sort-btn" type="button" title="Check _inbox and sort any new OBS clips (worker identifies game + description)">⇓ Sort inbox</button>
+<button id="checkUpdateBtn" class="update-btn" type="button" title="Check GitHub for a newer ClipVault version">Check for updates</button>
 <p class="side-label">Library</p>
 <nav class="side-nav">
 <button class="fbtn active" data-filter="All">All (__TOTAL__)</button>__FILTERS__
@@ -641,6 +647,7 @@ __SECTIONS__
 </main>
 </div></div>
 <div id="activityPill" class="activity-pill" hidden><span class="spin"></span><span id="activityText">Sorting…</span><span id="activityPct"></span></div>
+<div id="updatePill" class="activity-pill" hidden><span id="updateText"></span><a id="updateLink" class="update-link" href="#" target="_blank" rel="noopener">Download</a><button id="updateClose" type="button" class="update-close" title="Dismiss">✕</button></div>
 <div id="toast"></div>
 <div id="confirmModal"><div class="cm-box"><p id="confirmMsg"></p><div class="cm-btns"><button id="confirmNo" type="button">Cancel</button><button id="confirmYes" type="button" class="danger">Confirm</button></div></div></div>
 <div id="lightbox" role="dialog" aria-modal="true">
@@ -1099,6 +1106,35 @@ async function resumeShareIndicator(){
   }catch(e){}
 }
 setTimeout(resumeShareIndicator, 0);
+async function checkForUpdates(force,announced){
+  if(!location.protocol.startsWith('http')){
+    if(announced) showToast('Open this page via the Clip Vault desktop shortcut (local server) to check for updates.', true);
+    return null;
+  }
+  try{
+    const r=await fetch('/api/update-status'+(force?'?force=1':''));
+    const j=await r.json();
+    if(!j.ok) throw new Error(j.error||'check failed');
+    if(j.update_available){ showUpdatePill(j); if(announced) showToast('ClipVault v'+j.latest_version+' is available - see the pill bottom-right.'); }
+    else { document.getElementById('updatePill').hidden=true; if(announced) showToast('ClipVault is up to date (v'+j.current_version+').'); }
+    return j;
+  }catch(e){ if(announced) showToast('Update check failed: '+e.message, true); return null; }
+}
+function showUpdatePill(j){
+  const link=document.getElementById('updateLink');
+  document.getElementById('updateText').textContent='Update available: v'+j.latest_version+' (you have v'+j.current_version+')';
+  link.href=j.asset_url||j.release_url||'#';
+  link.textContent=j.asset_url?'Download':'Release page';
+  document.getElementById('updatePill').hidden=false;
+}
+document.getElementById('updateClose').addEventListener('click',()=>{ document.getElementById('updatePill').hidden=true; });
+const checkUpdateBtn=document.getElementById('checkUpdateBtn');
+checkUpdateBtn.addEventListener('click', async ()=>{
+  const old=checkUpdateBtn.textContent; checkUpdateBtn.disabled=true; checkUpdateBtn.textContent='Checking\u2026';
+  await checkForUpdates(true,true);
+  checkUpdateBtn.disabled=false; checkUpdateBtn.textContent=old;
+});
+checkForUpdates(false,false);
 sortBtn.addEventListener('click', async ()=>{
   if(!location.protocol.startsWith('http')){
     showToast('Open this page via the Clip Vault desktop shortcut (local server) to sort from here — or run Sort-New-Clips.cmd in <repo>.', true);
