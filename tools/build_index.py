@@ -393,6 +393,8 @@ h1{font-family:'Space Grotesk','Inter','Segoe UI',sans-serif;font-weight:700;fon
 .update-btn:hover{border-color:#22c55e88}
 .update-btn:disabled{opacity:.6;cursor:wait}
 .update-link{color:#4ade80;font-weight:800;text-decoration:none}
+.update-install{background:none;border:none;color:#4ade80;font:800 12.5px 'Inter',sans-serif;cursor:pointer;padding:0}
+.update-install:disabled{opacity:.6;cursor:wait}
 .update-close{background:none;border:none;color:var(--dim);font-size:15px;cursor:pointer;padding:0}
 #search{background:var(--panel2);color:var(--txt);border:1px solid var(--line);border-radius:999px;padding:9px 16px;font:400 14px 'Inter',sans-serif;min-width:min(320px,80vw);outline:none}
 #search:focus{border-color:#f59e0b}
@@ -647,7 +649,7 @@ __SECTIONS__
 </main>
 </div></div>
 <div id="activityPill" class="activity-pill" hidden><span class="spin"></span><span id="activityText">Sorting…</span><span id="activityPct"></span></div>
-<div id="updatePill" class="activity-pill" hidden><span id="updateText"></span><a id="updateLink" class="update-link" href="#" target="_blank" rel="noopener">Download</a><button id="updateClose" type="button" class="update-close" title="Dismiss">✕</button></div>
+<div id="updatePill" class="activity-pill" hidden><span id="updateText"></span><button id="updateInstallBtn" type="button" class="update-install">Install update</button><a id="updateLink" class="update-link" href="#" target="_blank" rel="noopener">Release page</a><button id="updateClose" type="button" class="update-close" title="Dismiss">✕</button></div>
 <div id="toast"></div>
 <div id="confirmModal"><div class="cm-box"><p id="confirmMsg"></p><div class="cm-btns"><button id="confirmNo" type="button">Cancel</button><button id="confirmYes" type="button" class="danger">Confirm</button></div></div></div>
 <div id="lightbox" role="dialog" aria-modal="true">
@@ -1120,13 +1122,40 @@ async function checkForUpdates(force,announced){
     return j;
   }catch(e){ if(announced) showToast('Update check failed: '+e.message, true); return null; }
 }
+let lastUpdate=null;
 function showUpdatePill(j){
+  lastUpdate=j;
   const link=document.getElementById('updateLink');
   document.getElementById('updateText').textContent='Update available: v'+j.latest_version+' (you have v'+j.current_version+')';
-  link.href=j.asset_url||j.release_url||'#';
-  link.textContent=j.asset_url?'Download':'Release page';
+  link.href=j.release_url||'#';
   document.getElementById('updatePill').hidden=false;
 }
+function pollForServerRestart(){
+  let tries=0;
+  const t=setInterval(async()=>{
+    tries++;
+    try{ const r=await fetch('/api/update-status'); if(r.ok){ clearInterval(t); location.reload(); } }catch(e){}
+    if(tries>45){ clearInterval(t); showToast('Update started but the server did not come back within ~90 seconds. Check _update/update-apply.log, or relaunch via the Desktop shortcut.', true); }
+  },2000);
+}
+document.getElementById('updateInstallBtn').addEventListener('click', async ()=>{
+  if(!lastUpdate) return;
+  if(!await confirmModal('Download and install ClipVault v'+lastUpdate.latest_version+'? The download is verified against the release checksum, then the server restarts itself. Your clips and library.json stay untouched.', 'Install update')) return;
+  const btn=document.getElementById('updateInstallBtn');
+  btn.disabled=true; btn.textContent='Installing\u2026';
+  let started=false;
+  try{
+    const r=await fetch('/api/update/apply',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
+    const j=await r.json().catch(()=>({}));
+    if(!r.ok||!j.ok) throw new Error(j.error||('HTTP '+r.status));
+    started=true;
+    showToast('Update verified - installing and restarting\u2026');
+  }catch(e){
+    if(e instanceof TypeError){ started=true; showToast('Updater started - server restarting\u2026'); }
+    else { showToast('Update failed: '+e.message, true); btn.disabled=false; btn.textContent='Install update'; }
+  }
+  if(started) pollForServerRestart();
+});
 document.getElementById('updateClose').addEventListener('click',()=>{ document.getElementById('updatePill').hidden=true; });
 const checkUpdateBtn=document.getElementById('checkUpdateBtn');
 checkUpdateBtn.addEventListener('click', async ()=>{

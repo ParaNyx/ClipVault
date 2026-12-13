@@ -75,22 +75,26 @@ Once a clip has been uploaded, its link is saved on the clip: it shows in the li
 
 ## Updating
 
-When the vault starts, Clip Vault checks GitHub once (at most once a day) for a newer release — or click **Check for updates** in the sidebar any time. If a new version exists, a pill appears bottom-right with a **Download** button.
+When the vault starts, Clip Vault checks GitHub once (at most once a day) for a newer release — or click **Check for updates** in the sidebar any time. If a new version exists, a pill appears bottom-right.
 
-To install an update:
+**Install update (recommended):** click **Install update** in the pill. Clip Vault downloads the release zip and its `SHA256SUMS.txt` from GitHub, verifies the zip's SHA-256 (a mismatch aborts before anything is written), backs up the current code under `_update/backup-*`, swaps in the new version — excluding your `library.json` and generated files — restarts itself, and health-checks the new version. If the new version doesn't come up, it rolls back automatically. Details land in `_update/update-apply.log`. Your clips live in the sibling `CLIPS` folder and are never touched by an update.
 
-1. Click **Download** in the pill (or open the [latest release](https://github.com/ParaNyx/ClipVault/releases/latest) and download the zip asset).
+Manual fallback, if you'd rather do it by hand:
+
+1. Open the [latest release](https://github.com/ParaNyx/ClipVault/releases/latest) and download the zip asset.
 2. Close the Clip Vault server window if it's running.
 3. Extract the zip to a **new folder alongside** your current one (e.g. `ClipVault-next`) — don't extract over your current folder.
 4. Copy your `library.json` from the old folder into the new one — that's your personal database (descriptions, favorites, playlists, share links). Back it up!
 5. Run `Install.bat` in the new folder. It sets up Python/ffmpeg/Pillow if needed and repoints the Desktop shortcut at the new folder.
-6. Double-click the **Clip Vault** shortcut. Your clips live in the sibling `CLIPS` folder and are never touched by an update. Delete the old folder once you've confirmed the new one works.
+6. Double-click the **Clip Vault** shortcut. Delete the old folder once you've confirmed the new one works.
+
+_Maintainers:_ bump `VERSION` in `tools/clip_common.py`, tag `vX.Y.Z`, and attach both `ClipVault-vX.Y.Z.zip` and a `SHA256SUMS.txt` (the zip's SHA-256) to the release — the in-app installer refuses releases without a matching checksum.
 
 ## Privacy, in plain words
 
 - The website runs **only on your computer** (`127.0.0.1`). Nobody else can reach it.
 - **Videos are never in this repo.** The generated website (`index.html`), posters (`thumbs/`) and `descriptions.csv` are rebuilt locally on first run and are gitignored — your `CLIPS` folder stays yours. `library.json` is your local personal database (descriptions, favorites, playlists, saved share links): keep your own copy private and backed up; a fresh clone starts from an empty skeleton.
-- Nothing is uploaded anywhere except when you explicitly use **Share** on a clip. The only other network traffic is the optional update check: when the vault starts (at most once a day) or when you click **Check for updates**, the local server asks GitHub's public Releases API whether a newer Clip Vault exists. No clip data or personal info is sent — GitHub only sees the request itself (IP, User-Agent, timestamp), like any API call.
+- Nothing is uploaded anywhere except when you explicitly use **Share** on a clip. The only other network traffic is the optional update check: when the vault starts (at most once a day) or when you click **Check for updates**, the local server asks GitHub's public Releases API whether a newer Clip Vault exists. No clip data or personal info is sent — GitHub only sees the request itself (IP, User-Agent, timestamp), like any API call. If you click **Install update**, it additionally downloads that release's zip and checksum file from GitHub, verifies them, and restarts the local server.
 
 ## Troubleshooting
 
