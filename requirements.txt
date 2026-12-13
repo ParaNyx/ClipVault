@@ -2,4 +2,4 @@
 # Pillow is used for clip poster/thumbnail frames (tools/extract_frames.py).
 # ffmpeg is a system tool instead of a pip package - Install.bat installs
 # it via winget when missing.
-Pillow>=10.0
+Pillow>=13.0.0
