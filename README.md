@@ -163,6 +163,8 @@ _Maintainers:_ bump `VERSION` in `tools/clip_common.py` in the same PR as the ch
 <details>
 <summary><b>Troubleshooting</b></summary>
 
+- **Windows can't find Python after installing** — Python was installed but this window/Explorer is still using the old PATH. Close every terminal, restart Explorer (Task Manager → Windows Explorer → Restart) or sign out/in, open a fresh terminal, then re-run `Install.bat`. The installer and launcher now also look in Python's standard install folders and via the `py` launcher, so this should be rare.
+
 - **Sort inbox says OpenCode CLI not found** — automatic sorting needs the OpenCode desktop app (or CLI on PATH) with a provider configured. Install from opencode.ai, open it once to sign in / set up a provider, close every Clip Vault server window, relaunch. Manual Review approval still works without it. If sorting puts everything in Review, your default model is probably text-only — set `CLIPVAULT_SORTER_MODEL` (see above).
 - **Sort button says "open via shortcut"** — you're viewing the page as a plain file. Use the Desktop shortcut instead so the local server is running.
 - **"Inbox is empty"** — no new recordings in `_inbox` yet, or OBS saved them somewhere else. Check the recording path in OBS settings.
@@ -196,6 +198,7 @@ Design backups live in `tools/backups/` if you ever want to roll the look back.
 
 ## What's new
 
+- **v1.2.7** - Fixed Python detection on fresh installs: the installer refreshes PATH after installing Python and falls back to standard install locations / the `py` launcher (the desktop launcher does the same), so a just-installed Python is no longer missed.
 - **v1.2.6** - Clean-baseline test release: version bump only, no functional changes from v1.2.5.
 - **v1.2.5** - OpenCode setup notes now mention you may need to sign in (free console account) or connect a model provider before free sorter models become available.
 - **v1.2.4** - Automatic sorting auto-selects a vision-capable model from your OpenCode catalog (text-only defaults such as Big Pickle are skipped); the installer installs the OpenCode CLI via winget when missing and checks sorter-model availability.

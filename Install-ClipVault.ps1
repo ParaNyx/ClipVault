@@ -5,11 +5,37 @@ $ErrorActionPreference = "Continue"
 
 function Test-Cmd($name) { return [bool](Get-Command $name -ErrorAction SilentlyContinue) }
 
-if (-not (Test-Cmd python)) {
+function Refresh-PathFromRegistry {
+    $env:Path = [System.Environment]::GetEnvironmentVariable("Path","Machine") + ";" + [System.Environment]::GetEnvironmentVariable("Path","User")
+}
+
+function Resolve-Python {
+    # A shell opened before Python was installed never sees the new PATH
+    # entry, so also try the py launcher and the standard install folders.
+    # The Microsoft Store stub (%LOCALAPPDATA%\Microsoft\WindowsApps\python.exe)
+    # is deliberately skipped - it is not a real interpreter.
+    $found = Get-Command python -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($found -and $found.Source -notlike "*\WindowsApps\*") { return $found.Source }
+    if (Test-Cmd py) { return (Get-Command py).Source }
+    foreach ($candidate in @(
+        (Join-Path $env:LOCALAPPDATA "Programs\Python\Python313\python.exe"),
+        (Join-Path $env:LOCALAPPDATA "Programs\Python\Python312\python.exe"),
+        (Join-Path $env:ProgramFiles "Python313\python.exe"),
+        (Join-Path $env:ProgramFiles "Python312\python.exe")
+    )) {
+        if (Test-Path -LiteralPath $candidate) { return $candidate }
+    }
+    return $null
+}
+
+$pythonCmd = Resolve-Python
+if (-not $pythonCmd) {
     Write-Output "Python not found - installing via winget..."
     winget install --id Python.Python.3.13 -e --accept-package-agreements --accept-source-agreements
-    if (-not (Test-Cmd python)) {
-        Write-Warning "Python still not available in this shell. Install it from https://www.python.org/downloads/ then re-run Install.bat (a fresh shell usually picks it up)."
+    Refresh-PathFromRegistry
+    $pythonCmd = Resolve-Python
+    if (-not $pythonCmd) {
+        Write-Warning "Python still not available after install. It may have installed to a custom location - install it from https://www.python.org/downloads/ (tick 'Add python.exe to PATH' during setup), open a fresh terminal, then re-run Install.bat."
     }
 }
 if (-not (Test-Cmd ffmpeg)) {
@@ -40,14 +66,16 @@ foreach ($sub in @("_inbox", "_review", "_trash")) {
     }
 }
 # Pillow is needed by the sorter/indexer
-if (Test-Cmd python) {
+if ($pythonCmd) {
     try {
-        python -c "import PIL" 2>$null
+        & $pythonCmd -c "import PIL" 2>$null
         if ($LASTEXITCODE -ne 0) { throw "missing" }
     } catch {
-        Write-Output "Installing Pillow (python -m pip install Pillow)..."
-        python -m pip install Pillow
+        Write-Output "Installing Pillow ($pythonCmd -m pip install Pillow)..."
+        & $pythonCmd -m pip install Pillow
     }
+} else {
+    Write-Warning "Skipping Pillow install - Python was not found (see warning above). Re-run Install.bat from a fresh terminal once Python is installed."
 }
 
 # OpenCode powers automatic Sort inbox sorting (everything else works without it)
