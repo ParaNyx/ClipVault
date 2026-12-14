@@ -8,7 +8,7 @@ LIBRARY = Path(os.environ.get("CLIPVAULT_LIBRARY") or (_sibling if _sibling.is_d
 ROOT = LIBRARY  # media library root (legacy alias used for clip paths)
 TOOLS = PROJECT/"tools"
 
-VERSION = "1.3.1"
+VERSION = "1.3.2"
 
 
 def parse_version(text):
@@ -77,6 +77,64 @@ def pick_audio_peaks(levels_by_ts, duration, limit=3, avoid=()):
         if len(picked) >= limit:
             break
     return sorted(picked)
+
+
+def release_whats_new(body, limit=600):
+    """Plain-text 'What's new' excerpt from a GitHub release body.
+
+    Picks the bullet list under a "What's new" heading when present,
+    otherwise the first bullet list; falls back to the first summary
+    lines. Markdown bold/link syntax is stripped -- the UI renders
+    the result as text only.
+    """
+    raw_lines = (body or "").splitlines()
+
+    def clean(s):
+        s = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", s)
+        return s.replace("**", "").strip()
+
+    def collect_bullets(start):
+        picked = []
+        for line in raw_lines[start:]:
+            s = line.strip()
+            if s.startswith("- "):
+                item = clean(s[2:])
+                if item:
+                    picked.append(item)
+            elif s and picked:
+                break
+        return picked
+
+    heading = None
+    for i, line in enumerate(raw_lines):
+        low = line.lower()
+        if "what's new" in low or "what’s new" in low:
+            heading = i
+            break
+    bullets = collect_bullets(heading + 1) if heading is not None else []
+    if not bullets:
+        for i, line in enumerate(raw_lines):
+            if line.strip().startswith("- "):
+                bullets = collect_bullets(i)
+                break
+    if bullets:
+        text = "\n".join(f"- {b}" for b in bullets)
+    else:
+        picked = []
+        for line in raw_lines:
+            s = clean(line)
+            if not s or s.startswith("#"):
+                continue
+            if s.startswith(("Installing", "Verify:", "Requirements:")):
+                continue
+            picked.append(s)
+            if len(picked) >= 3:
+                break
+        text = " ".join(picked)
+    if len(text) > limit:
+        cut = text.rfind("\n", 0, limit)
+        text = text[:cut if cut > 0 else limit].rstrip() + "…"
+    return text.strip()
 
 
 def parse_sha256sums(text):

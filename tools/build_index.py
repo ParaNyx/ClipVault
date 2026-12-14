@@ -420,6 +420,12 @@ h1{font-family:'Space Grotesk','Inter','Segoe UI',sans-serif;font-weight:700;fon
 .update-install{background:none;border:none;color:#4ade80;font:800 12.5px 'Inter',sans-serif;cursor:pointer;padding:0}
 .update-install:disabled{opacity:.6;cursor:wait}
 .update-close{background:none;border:none;color:var(--dim);font-size:15px;cursor:pointer;padding:0}
+.update-row{display:flex;gap:9px;align-items:center}
+#updatePill{flex-direction:column;align-items:stretch;max-width:360px;border-radius:18px}
+#updateNotesToggle{background:none;border:none;color:var(--dim);font:600 12px 'Inter',sans-serif;cursor:pointer;padding:0;text-align:left}
+#updateNotesToggle:hover{color:var(--txt)}
+#updateNotes{white-space:pre-line;font-size:12.5px;line-height:1.5;color:var(--txt);max-height:190px;overflow:auto;text-align:left;border-top:1px solid var(--line);padding-top:8px}
+#updateNotes[hidden],#updateNotesToggle[hidden]{display:none!important}
 #search{background:var(--panel2);color:var(--txt);border:1px solid var(--line);border-radius:999px;padding:9px 16px;font:400 14px 'Inter',sans-serif;min-width:min(320px,80vw);outline:none}
 #search:focus{border-color:#f59e0b}
 #sort{background:var(--panel2);color:var(--txt);border:1px solid var(--line);border-radius:999px;padding:8px 12px;font:600 13.5px 'Inter',sans-serif;outline:none}
@@ -678,7 +684,7 @@ __SECTIONS__
 </main>
 </div></div>
 <div id="activityPill" class="activity-pill" hidden><span class="spin"></span><span id="activityText">Sorting…</span><span id="activityPct"></span></div>
-<div id="updatePill" class="activity-pill" hidden><span id="updateText"></span><button id="updateInstallBtn" type="button" class="update-install">Install update</button><a id="updateLink" class="update-link" href="#" target="_blank" rel="noopener">Release page</a><button id="updateClose" type="button" class="update-close" title="Dismiss">✕</button></div>
+<div id="updatePill" class="activity-pill" hidden><div class="update-row"><span id="updateText"></span><button id="updateInstallBtn" type="button" class="update-install">Install update</button><a id="updateLink" class="update-link" href="#" target="_blank" rel="noopener">Release page</a><button id="updateClose" type="button" class="update-close" title="Dismiss">✕</button></div><button id="updateNotesToggle" type="button" hidden>What's new ▸</button><div id="updateNotes" hidden></div></div>
 <div id="toast"></div>
 <div id="confirmModal"><div class="cm-box"><p id="confirmMsg"></p><div class="cm-btns"><button id="confirmNo" type="button">Cancel</button><button id="confirmYes" type="button" class="danger">Confirm</button></div></div></div>
 <div id="lightbox" role="dialog" aria-modal="true">
@@ -1187,6 +1193,11 @@ function showUpdatePill(j){
   const link=document.getElementById('updateLink');
   document.getElementById('updateText').textContent='Update available: v'+j.latest_version+' (you have v'+j.current_version+')';
   link.href=j.release_url||'#';
+  const nToggle=document.getElementById('updateNotesToggle'), nBox=document.getElementById('updateNotes');
+  nBox.textContent=j.whats_new||'';
+  nToggle.hidden=!j.whats_new;
+  nBox.hidden=true;
+  nToggle.textContent="What's new ▸";
   document.getElementById('updatePill').hidden=false;
 }
 function pollForServerRestart(){
@@ -1216,6 +1227,11 @@ document.getElementById('updateInstallBtn').addEventListener('click', async ()=>
   if(started) pollForServerRestart();
 });
 document.getElementById('updateClose').addEventListener('click',()=>{ document.getElementById('updatePill').hidden=true; });
+document.getElementById('updateNotesToggle').addEventListener('click',()=>{
+  const nBox=document.getElementById('updateNotes'), nToggle=document.getElementById('updateNotesToggle');
+  nBox.hidden=!nBox.hidden;
+  nToggle.textContent=nBox.hidden?"What's new ▸":"What's new ▾";
+});
 const checkUpdateBtn=document.getElementById('checkUpdateBtn');
 checkUpdateBtn.addEventListener('click', async ()=>{
   const old=checkUpdateBtn.textContent; checkUpdateBtn.disabled=true; checkUpdateBtn.textContent='Checking\u2026';

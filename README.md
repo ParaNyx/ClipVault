@@ -143,7 +143,7 @@ Uploaded clips collect in **☁ Uploaded** with their link on the card and in th
 
 ## Updating
 
-The vault checks GitHub for a newer release when it starts (at most once a day) or when you click **Check for updates**. If one exists, a pill appears bottom-right.
+The vault checks GitHub for a newer release when it starts (at most once a day) or when you click **Check for updates**. If one exists, a pill appears bottom-right — expand **What's new** inside it to see the headline changes before installing.
 
 **Install update (recommended):** downloads the release zip + `SHA256SUMS.txt`, verifies the SHA-256 (mismatch aborts), backs up the current code under `_update/backup-*`, swaps in the new version excluding `library.json` (your database file in the app folder) and generated files, restarts, and health-checks — rolling back automatically on failure (details in `_update/update-apply.log`). Your `CLIPS` folder is never touched.
 
@@ -170,7 +170,7 @@ _Maintainers:_ bump `VERSION` in `tools/clip_common.py` in the same PR as the ch
 - **"Inbox is empty"** — no new recordings in `_inbox` yet, or OBS saved them somewhere else. Check the recording path in OBS settings.
 - **A clip landed in Review** — that's on purpose. Open it, pick the right game (or invent one), approve. It'll file itself correctly.
 - **Changed my mind about a delete** — Trash section → Restore. Nothing is gone for good until you purge it (or 30 days pass).
-- **Buttons say "unknown endpoint" / share won't start** — an old server window is still running stale code. Close *every* Clip Vault server window and relaunch via the Desktop shortcut, then hard-refresh the page (Ctrl+F5).
+- **Buttons say "unknown endpoint" / share won't start** — an old server window is still running stale code. Close *every* Clip Vault server window and relaunch via the Desktop shortcut, then hard-refresh the page (Ctrl+F5). Launching a different version while one is already running now warns you instead of silently opening the stale page.
 - **Share fails with "too long to share"** — trim the clip shorter, then share again.
 - **Share seems slow** — large clips compress locally first (watch the progress %), then upload. Catbox plays instantly once the upload finishes.
 
@@ -198,15 +198,16 @@ Design backups live in `tools/backups/` if you ever want to roll the look back.
 
 ## What's new
 
+- **v1.3.2** (beta) - Launch guard: starting a different Clip Vault version while one is already running now shows a clear warning instead of silently serving the stale version; the update pill can expand a short What's new summary in place. CI gains synthetic-media tests for the frame/audio extraction pipeline.
 - **v1.3.1** (beta) - Sorter accuracy polish: silent audio tracks no longer produce junk audio-peak frames (loudness gate - finite peaks only, silent-track floor, peaks must stand above the clip's median level). Clips 15-30s now also get up to 2 gated audio-peak frames; over 30s unchanged.
 - **v1.3.0** (beta) - Sorter accuracy beta: clips over 30s get dense + audio-peak frames and higher-resolution frame extraction, descriptions can run a little longer on long clips, and a word-count guardrail keeps description style consistent.
 - **v1.2.10** - Day subheadings inside game categories are easier to read (brighter pill styling instead of dim grey text).
 - **v1.2.9** - Game categories are now grouped by recording day (newest first, with day subheadings); Review/Favorites stay flat. Fixed a race where deleting clips quickly could show a network error while the server still applied the action.
-- **v1.2.8** - Fixed the website not refreshing after sorting finishes (no-cache headers + cache-busting reload, so the newly sorted library actually appears), and tuned sorter recognition/description instructions (full-size frame checks for HUD cues).
 
 <details>
 <summary><b>Older releases</b></summary>
 
+- **v1.2.8** - Fixed the website not refreshing after sorting finishes (no-cache headers + cache-busting reload, so the newly sorted library actually appears), and tuned sorter recognition/description instructions (full-size frame checks for HUD cues).
 - **v1.2.7** - Fixed Python detection on fresh installs: the installer refreshes PATH after installing Python and falls back to standard install locations / the `py` launcher (the desktop launcher does the same), so a just-installed Python is no longer missed. Thanks Alite for testing the fresh install and bringing this to our attention.
 - **v1.2.6** - Clean-baseline test release: version bump only, no functional changes from v1.2.5.
 - **v1.2.5** - OpenCode setup notes now mention you may need to sign in (free console account) or connect a model provider before free sorter models become available.
