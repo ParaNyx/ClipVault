@@ -727,12 +727,12 @@ const sections=[...document.querySelectorAll('section')];
 const viscount=document.getElementById('viscount');
 const toastEl=document.getElementById('toast');
 let toastTimer=null;
-function showToast(msg,isErr){
+function showToast(msg,isErr,durationMs){
   toastEl.textContent=msg;
   toastEl.classList.toggle('err', !!isErr);
   toastEl.classList.add('show');
   clearTimeout(toastTimer);
-  toastTimer=setTimeout(()=>toastEl.classList.remove('show'), isErr?7000:4500);
+  toastTimer=setTimeout(()=>toastEl.classList.remove('show'), durationMs||(isErr?7000:4500));
 }
 function visibleCards(){return cards.filter(c=>c.style.display!=='none');}
 function highlight(el,query){
@@ -1155,8 +1155,9 @@ async function pollSortJob(jobId){
         setSortUI(true, sj.progress||0, sj.phase, sj.started_at);
       } else if(sj.status==='done'){
         stopSortPolling(); setSortUI(true, 100, 'Done', sj.started_at);
-        showToast('Sorting finished — reloading…');
-        setTimeout(()=>reloadFresh(),700);
+        const isRedescribe = String(jobId).startsWith('rjob');
+        showToast(isRedescribe?'Redescribe finished — reloading…':'Sorting finished — reloading…', false, isRedescribe?8000:undefined);
+        setTimeout(()=>reloadFresh(), isRedescribe?4000:700);
       } else if(sj.status==='failed'){
         stopSortPolling(); setSortUI(false, 0, '');
         sortBtn.disabled=false; refreshInboxLabel();

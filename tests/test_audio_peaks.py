@@ -51,6 +51,19 @@ class TestPickAudioPeaks(unittest.TestCase):
         self.assertEqual(pick_audio_peaks(vals, 60, limit=1, avoid=[11.0]), [20.0])
         self.assertEqual(pick_audio_peaks(vals, 60, limit=1), [10.0])
 
+    def test_scaled_avoid_radius_and_separation(self):
+        vals = [(float(t), -35.0) for t in range(1, 60)]
+        vals += [(10.0, -2.0), (12.0, -3.0), (20.0, -4.0)]
+        # Default 3s avoid radius: peaks at 10s and 12s are both within
+        # 3s of the existing frame at 11s, leaving only 20s.
+        self.assertEqual(pick_audio_peaks(vals, 60, limit=3, avoid=[11.0]), [20.0])
+        # Scaled windows for short clips: 0.5s radius keeps both spikes,
+        # 1.5s separation still spaces them apart.
+        self.assertEqual(
+            pick_audio_peaks(vals, 60, limit=3, avoid=[11.0],
+                             avoid_radius=0.5, min_separation=1.5),
+            [10.0, 12.0, 20.0])
+
     def test_empty_input(self):
         self.assertEqual(pick_audio_peaks([], 60), [])
         self.assertEqual(pick_audio_peaks(None, 60), [])

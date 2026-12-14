@@ -84,18 +84,31 @@ class TestSyntheticMediaTiers(unittest.TestCase):
     def tearDownClass(cls):
         shutil.rmtree(cls.tmp, ignore_errors=True)
 
-    def test_silent_mid_clip_gets_no_audio_frames(self):
-        self.assertEqual(self.by_name["silent20"].get("extra_frames"), [])
+    def _extra_timestamps(self, name, duration):
+        out = []
+        for lab in self.by_name[name].get("extra_frames") or []:
+            if lab.startswith("a"):
+                out.append(float(lab[1:]))
+            else:
+                out.append(duration * int(lab) / 100.0)
+        return out
 
-    def test_burst_mid_clip_gets_audio_frame_near_burst(self):
+    def test_silent_mid_clip_gets_dense_but_no_audio_frames(self):
+        extra = self.by_name["silent20"].get("extra_frames") or []
+        self.assertIn("50", extra)
+        self.assertFalse([lab for lab in extra if lab.startswith("a")], extra)
+
+    def test_burst_mid_clip_gets_extra_frame_near_burst(self):
         extra = self.by_name["burst28"].get("extra_frames") or []
-        audio = [int(lab[1:]) for lab in extra if lab.startswith("a")]
-        self.assertTrue(audio, f"expected an audio-peak frame, got extras={extra}")
-        self.assertTrue(any(abs(a - 13.5) <= 2.5 for a in audio),
-                        f"audio frame not near the 13.5s burst: {audio}")
+        self.assertTrue(extra)
+        stamps = self._extra_timestamps("burst28", 28)
+        self.assertTrue(any(abs(t - 13.5) <= 2.5 for t in stamps),
+                        f"no extra frame near the 13.5s burst: {list(zip(extra, stamps))}")
 
-    def test_short_clip_gets_no_extras(self):
-        self.assertEqual(self.by_name["short10"].get("extra_frames"), [])
+    def test_short_clip_gets_dense_frames_no_audio(self):
+        extra = self.by_name["short10"].get("extra_frames") or []
+        self.assertTrue(extra)
+        self.assertFalse([lab for lab in extra if lab.startswith("a")], extra)
 
 
 if __name__ == "__main__":
