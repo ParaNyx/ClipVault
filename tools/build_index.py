@@ -170,9 +170,8 @@ def review_panel(c):
         f'<label>Poster frame <select class="rp-poster">{"".join(popts)}</select></label>'
         '<div class="rp-btns"><button type="button" class="rp-apply">Approve &amp; sort</button>'
         '<button type="button" class="rp-keep">Save notes, keep in review</button></div>'
-        '<p class="rp-hint">Over http:// (Open Clip Vault) this applies instantly. '
-        'Opened as a file, it downloads review-decisions.json — then run: '
-        '<code>python <repo>\\tools\\apply_review.py --file %USERPROFILE%\\Downloads\\review-decisions.json</code></p>'
+        '<p class="rp-hint">Applies instantly over http:// (Open Clip Vault). '
+        'Opened as a file, it downloads review-decisions.json to apply manually.</p>'
         '</div></details>'
     )
 
@@ -280,7 +279,7 @@ def main():
         review_badge = '<span class="rbadge">NEEDS REVIEW</span>' if c.get("status")=="review" else ""
         missing_badge = '<span class="mbadge">FILE MISSING</span>' if not c["_exists"] else ""
         new_badge = '<span class="newbadge">NEW</span>' if c.get("_new") else ""
-        delbtn = '' if is_trash else '<button type="button" class="delbtn" title="Move to trash">🗑</button>'
+        delbtn = '' if is_trash else '<button type="button" class="delbtn" title="Move to trash" aria-label="Move to trash">✕</button>'
         if c.get("status") == "review":
             panel = review_panel(c)
         elif is_trash:
@@ -295,9 +294,9 @@ def main():
             u0 = (c.get("shares") or [{}])[0].get("url") or ""
             if u0.startswith("http"):
                 share_url = u0
-        uploaded_badge = '<span class="upbadge">🔗 LINKED</span>' if (share_url and not is_trash) else ""
+        uploaded_badge = '<span class="upbadge">LINKED</span>' if (share_url and not is_trash) else ""
         cardlink = (f'<a class="cardlink" href="{html.escape(share_url, quote=True)}" target="_blank" '
-                    f'rel="noopener" title="{html.escape(share_url, quote=True)}">🔗 Link</a>') if (share_url and not is_trash) else ""
+                    f'rel="noopener" title="{html.escape(share_url, quote=True)}">Link</a>') if (share_url and not is_trash) else ""
         return (
             f'<article class="card{" review" if c.get("status")=="review" else ""}{" trashcard" if is_trash else ""}{" newclip" if c.get("_new") else ""}{"" if c["_exists"] else " missing"}" '
             f'style="--accent:{section_color(c["_section"])}" '
@@ -370,7 +369,7 @@ def main():
                 f'data-game="{html.escape(g, quote=True)}" value="{col}"><span class="swdot"></span></label></div>')
     filter_btns = "".join(nav_button(g) for g in present if g != "Trash")
     filter_btns += (f'<button class="fbtn" data-filter="Uploaded" style="--accent:{section_color("Uploaded")}">'
-                    f'☁ Uploaded ({uploaded_count})</button>')
+                    f'Uploaded ({uploaded_count})</button>')
     if trashed:
         filter_btns += nav_button("Trash")
 
@@ -408,23 +407,13 @@ body::before{content:"";position:fixed;inset:-20%;z-index:-2;pointer-events:none
   radial-gradient(720px 460px at 86% 4%,rgba(34,211,238,.14),transparent 65%),
   radial-gradient(820px 560px at 50% 108%,rgba(249,115,22,.13),transparent 65%),
   radial-gradient(520px 380px at 78% 72%,rgba(56,189,248,.08),transparent 65%);
- animation:auradrift 26s ease-in-out infinite alternate}
+}
 #bgfx{position:fixed;inset:0;width:100%;height:100%;z-index:-1;pointer-events:none;display:block}
-@keyframes auradrift{from{transform:translate3d(-2%,-1%,0) scale(1)}to{transform:translate3d(2%,2%,0) scale(1.06)}}
-.wrap{position:relative}
-.wrap{max-width:1440px;margin:0 auto;padding:28px 24px 60px}
+.wrap{position:relative;max-width:none;margin:0 auto;padding:0}
 h1{font-family:'Space Grotesk','Inter','Segoe UI',sans-serif;font-weight:700;font-size:clamp(36px,5.2vw,60px);letter-spacing:.02em;margin:0;text-transform:uppercase;
  background:linear-gradient(90deg,#ff5a3c,#ffb020,#ffe95a,#ff5a3c);background-size:220% auto;-webkit-background-clip:text;background-clip:text;color:transparent;
- animation:titleshift 10s linear infinite;filter:drop-shadow(0 4px 24px rgba(255,122,26,.22))}
-@keyframes titleshift{to{background-position:220% center}}
-.sub{color:var(--dim);margin:8px 0 18px;font-size:15px}
-.stats{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:8px}
-.chip{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:8px 14px;font-size:13px;color:var(--dim)}
-.chip b{color:var(--txt);font-size:15px}
-.toolbar{position:sticky;top:0;z-index:5;display:flex;gap:8px;flex-wrap:wrap;align-items:center;
- background:rgba(10,13,20,.68);backdrop-filter:blur(16px) saturate(1.4);-webkit-backdrop-filter:blur(16px) saturate(1.4);box-shadow:0 12px 34px -18px rgba(0,0,0,.85);
- padding:12px 0;margin-top:14px;border-bottom:1px solid var(--line)}
-.fbtn{background:var(--panel2);color:var(--txt);border:1px solid var(--line);border-radius:999px;padding:8px 15px;cursor:pointer;font:600 13.5px 'Inter',sans-serif;transition:.15s}
+ filter:drop-shadow(0 4px 24px rgba(255,122,26,.22))}
+.fbtn{background:var(--panel2);color:var(--txt);border:1px solid var(--line);border-radius:999px;padding:8px 15px;cursor:pointer;font:600 13.5px 'Inter',sans-serif;font-variant-numeric:tabular-nums;transition:.15s}
 .fbtn:hover{transform:translateY(-1px);border-color:#3d465c}
 .fbtn.active{background:linear-gradient(90deg,#ef4444,#f59e0b);border-color:transparent;color:#fff;box-shadow:0 4px 18px rgba(245,158,11,.35)}
 .sort-btn{background:linear-gradient(90deg,#22c55e,#38bdf8);color:#06121f;border:none;font:800 13.5px 'Inter',sans-serif;border-radius:999px;padding:9px 18px;cursor:pointer;box-shadow:0 4px 18px rgba(34,197,94,.35);transition:.15s}
@@ -446,7 +435,7 @@ h1{font-family:'Space Grotesk','Inter','Segoe UI',sans-serif;font-weight:700;fon
 #search{background:var(--panel2);color:var(--txt);border:1px solid var(--line);border-radius:999px;padding:9px 16px;font:400 14px 'Inter',sans-serif;min-width:min(320px,80vw);outline:none}
 #search:focus{border-color:#f59e0b}
 #sort{background:var(--panel2);color:var(--txt);border:1px solid var(--line);border-radius:999px;padding:8px 12px;font:600 13.5px 'Inter',sans-serif;outline:none}
-#viscount{color:var(--dim);font-size:13px;margin-left:auto}
+#viscount{color:var(--dim);font-size:13px;margin-left:auto;font-variant-numeric:tabular-nums}
 section{margin-top:30px}
 h2{display:flex;align-items:center;gap:10px;font-family:'Space Grotesk','Inter',sans-serif;font-weight:700;font-size:20px;letter-spacing:.08em;text-transform:uppercase;border-bottom:1px solid var(--line);padding-bottom:8px}
 h2 .dot{width:12px;height:12px;border-radius:50%;box-shadow:0 0 12px currentColor;display:inline-block}
@@ -454,7 +443,7 @@ h2 small{color:var(--dim);font-family:'Inter',sans-serif;font-size:13px;letter-s
 .empty-note{color:var(--dim);border:1px dashed #3a4152;border-radius:14px;padding:16px 18px;margin-top:16px}
 .day-head{display:inline-block;margin:24px 2px 12px;padding:5px 12px;background:var(--panel2);border:1px solid var(--line);border-radius:999px;font:700 12.5px 'Inter',sans-serif;letter-spacing:.08em;text-transform:uppercase;color:var(--txt)}
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(315px,1fr));gap:18px;margin-top:16px}
-.card{background:linear-gradient(180deg,rgba(255,255,255,.055),rgba(255,255,255,.018));backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);border:1px solid var(--line);border-radius:14px;overflow:hidden;cursor:pointer;box-shadow:0 10px 30px -18px rgba(0,0,0,.7);
+.card{background:linear-gradient(180deg,rgba(255,255,255,.055),rgba(255,255,255,.018));border:1px solid var(--line);border-radius:14px;overflow:hidden;cursor:pointer;box-shadow:0 10px 30px -18px rgba(0,0,0,.7);
  opacity:0;transform:translateY(14px);transition:opacity .45s ease,transform .45s ease,box-shadow .2s,border-color .2s}
 .card.in{opacity:1;transform:none}
 .card:hover{transform:translateY(-4px);border-color:var(--accent,#3d465c);box-shadow:0 12px 34px -10px var(--accent,#00000088)}
@@ -520,7 +509,6 @@ footer{color:var(--dim2);font-size:12px;margin-top:36px;border-top:1px solid var
 .cardlink:hover{text-decoration:underline}
 .card.newclip{border-color:#22c55e;animation:newpulse 2.2s ease-in-out 3}
 @keyframes newpulse{0%,100%{box-shadow:0 0 0 1px #22c55e55,0 12px 34px -12px #22c55e77}50%{box-shadow:0 0 0 3px #22c55eaa,0 16px 44px -10px #22c55ecc}}
-.newcount{color:#22c55e;font-family:'Inter',sans-serif;font-size:13px;font-weight:800;letter-spacing:.06em}
 .delbtn{position:absolute;left:10px;bottom:10px;z-index:4;background:rgba(10,12,16,.78);color:#fff;border:1px solid #ffffff33;width:38px;height:38px;border-radius:50%;font-size:17px;cursor:pointer;opacity:0;transition:.18s}
 .card:hover .delbtn{opacity:1}
 .delbtn.armed{background:#ef4444;border-color:#ef4444;width:auto;border-radius:999px;padding:0 14px;font:800 12px 'Inter',sans-serif}
@@ -564,7 +552,7 @@ footer{color:var(--dim2);font-size:12px;margin-top:36px;border-top:1px solid var
 @keyframes catpulse{0%,100%{box-shadow:0 0 0 1px #22c55e55,0 0 14px #22c55e44}50%{box-shadow:0 0 0 2px #22c55eaa,0 0 26px #22c55e88}}
 section.cat-new h2{border-bottom-color:#22c55e66}
 section.cat-new h2 .dot{animation:catpulse 2.2s ease-in-out infinite}
-.newcount{background:rgba(34,197,94,.14);border:1px solid #22c55e55;border-radius:999px;padding:2px 10px;color:#4ade80}
+.newcount{background:rgba(34,197,94,.14);border:1px solid #22c55e55;border-radius:999px;padding:2px 10px;color:#4ade80;font-family:'Inter',sans-serif;font-size:13px;font-weight:800;letter-spacing:.06em}
 #topbar{position:fixed;top:0;left:0;right:0;height:3px;z-index:120;opacity:0;transition:opacity .35s;pointer-events:none}
 #topbar.show{opacity:1}
 #topfill{height:100%;width:0;background:linear-gradient(90deg,#22c55e,#38bdf8,#a855f7);box-shadow:0 0 14px rgba(56,189,248,.75);transition:width .7s ease;position:relative;overflow:hidden}
@@ -575,16 +563,8 @@ section.cat-new h2 .dot{animation:catpulse 2.2s ease-in-out infinite}
 .activity-pill .spin{width:14px;height:14px;border-radius:50%;border:2px solid rgba(34,197,94,.3);border-top-color:#4ade80;animation:spin .8s linear infinite;flex:none}
 @keyframes spin{to{transform:rotate(360deg)}}
 #activityPct{color:#4ade80;font-weight:800}
-.wrap{counter-reset:sec}
-section{counter-increment:sec}
-h2::before{content:counter(sec,decimal-leading-zero);font-family:'JetBrains Mono',monospace;font-size:11px;font-weight:600;letter-spacing:.14em;color:var(--dim2)}
-.thumbwrap::before,.thumbwrap::after{content:"";position:absolute;width:18px;height:18px;z-index:3;pointer-events:none;opacity:0;transition:opacity .25s}
-.thumbwrap::before{top:8px;left:8px;border-top:2px solid var(--accent,#38bdf8);border-left:2px solid var(--accent,#38bdf8);border-top-left-radius:6px}
-.thumbwrap::after{bottom:8px;right:8px;border-bottom:2px solid var(--accent,#38bdf8);border-right:2px solid var(--accent,#38bdf8);border-bottom-right-radius:6px}
-.card:hover .thumbwrap::before,.card:hover .thumbwrap::after{opacity:.9}
 .stats b{font-variant-numeric:tabular-nums}
 :focus-visible{outline:2px solid #22d3ee;outline-offset:2px}
-.wrap{max-width:none;padding:0}
 .layout{display:grid;grid-template-columns:274px minmax(0,1fr);gap:26px;align-items:start;max-width:1560px;margin:0 auto;padding:20px 22px 60px}
 .sidebar{position:sticky;top:16px;height:calc(100vh - 32px);overflow-y:auto;display:flex;flex-direction:column;gap:14px;padding:18px;border:1px solid var(--line);border-radius:20px;background:linear-gradient(180deg,rgba(255,255,255,.05),rgba(255,255,255,.015));backdrop-filter:blur(12px);box-shadow:0 24px 60px -30px rgba(0,0,0,.8)}
 .brand{display:flex;gap:12px;align-items:center}
@@ -592,7 +572,7 @@ h2::before{content:counter(sec,decimal-leading-zero);font-family:'JetBrains Mono
 .sidebar h1{font-size:21px;letter-spacing:.03em}
 .brand-sub{margin:2px 0 0;font-size:11.5px;color:var(--dim);letter-spacing:.04em}
 .sidebar .sort-btn{width:100%;padding:12px 16px;font-size:14px}
-.side-label{margin:4px 0 0;font-family:'JetBrains Mono',monospace;font-size:10.5px;font-weight:600;letter-spacing:.22em;text-transform:uppercase;color:var(--dim2)}
+.side-label{margin:4px 0 0;font:600 11px 'Inter',sans-serif;letter-spacing:.14em;text-transform:uppercase;color:var(--dim2)}
 .side-nav{display:flex;flex-direction:column;gap:6px}
 .side-nav .fbtn{text-align:left;border-radius:12px;padding:10px 14px;display:flex;justify-content:space-between;align-items:center}
 .sidebar .trash-btn{width:100%;text-align:left;padding:10px 14px;border-radius:12px}
@@ -600,7 +580,7 @@ h2::before{content:counter(sec,decimal-leading-zero);font-family:'JetBrains Mono
 .sstat{display:flex;justify-content:space-between;gap:10px;font-size:12.5px;color:var(--dim)}
 .sstat b{color:var(--txt);font-family:'JetBrains Mono',monospace;font-size:12px;font-variant-numeric:tabular-nums}
 .side-games{margin:2px 0 0;font-family:'JetBrains Mono',monospace;font-size:11px;line-height:1.7;color:var(--dim2)}
-.side-foot{margin-top:14px;font-size:11.5px;line-height:1.65;color:var(--dim2)}
+.side-foot{margin-top:0;font-size:11.5px;line-height:1.65;color:var(--dim2)}
 .side-foot-credit{margin-top:auto;font-size:11px;line-height:1.65;color:var(--dim2)}
 .side-foot-credit a{color:var(--dim);text-decoration:none}
 .side-foot-credit a:hover{color:#4ade80}
@@ -645,16 +625,7 @@ h2::before{content:counter(sec,decimal-leading-zero);font-family:'JetBrains Mono
 .pl-row .grip{display:grid;place-items:center;color:var(--dim2);cursor:grab;padding:0 2px;font-size:13px;flex:none}
 .pl-row.drag-before{box-shadow:inset 0 3px 0 0 var(--accent,#38bdf8)}
 .pl-row.drag-after{box-shadow:inset 0 -3px 0 0 var(--accent,#38bdf8)}
-*{cursor:url('assets/tung-cursor.png') 30 3, auto}
 input,textarea,select{cursor:auto}
-.nyan-wrap{margin-top:auto;text-align:center}
-.side-foot{margin-top:0}
-.nyan-cat{width:100%;max-width:212px;height:auto;border-radius:12px;border:1px solid var(--line);image-rendering:pixelated;display:block;margin:0 auto;background:#0a0c14}
-.lb-share{margin-top:10px;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
-.lb-share[hidden]{display:none!important}
-.lb-share a{color:#67e8f9;font-family:'JetBrains Mono',monospace;font-size:12px;word-break:break-all}
-.lb-share .lb-share-meta{color:var(--dim2);font-size:11.5px}
-.lb-share .chipbtn{background:transparent;color:var(--dim);border:1px solid var(--line);font:600 12px 'Inter',sans-serif;border-radius:999px;padding:5px 12px;cursor:pointer}
 .lb-share{margin-top:10px;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .lb-share[hidden]{display:none!important}
 .lb-share a{color:#67e8f9;font-family:'JetBrains Mono',monospace;font-size:12px;word-break:break-all}
@@ -674,7 +645,7 @@ input,textarea,select{cursor:auto}
 <p class="side-label">Playlists</p>
 <div class="pl-list">__PLAYLIST_BUTTONS__</div>
 <div class="pl-new"><input id="newPlName" type="text" maxlength="60" placeholder="New playlist name"><button id="createPlBtn" type="button">+ Create</button></div>
-<button id="trashBtn" class="trash-btn" type="button" title="Trash — deleted clips land here first (auto-deleted after 30 days)">🗑 Trash <span id="trashCount">__TRASHCOUNT__</span></button>
+<button id="trashBtn" class="trash-btn" type="button" title="Trash — deleted clips land here first (auto-deleted after 30 days)">Trash <span id="trashCount">__TRASHCOUNT__</span></button>
 <div class="side-stats">
 <div class="sstat"><span>Clips</span><b>__TOTAL__</b></div>
 <div class="sstat"><span>Footage</span><b>__RUNTIME__</b></div>
@@ -682,9 +653,8 @@ input,textarea,select{cursor:auto}
 <div class="sstat"><span>Free space</span><b id="freeSpace">__FREE__</b></div>
 <p class="side-games">__GAMES__</p>
 </div>
-<div class="nyan-wrap"><img class="nyan-cat" src="assets/nyan-cat.gif" alt="Nyan Cat"></div>
 <p class="side-foot">OBS → _inbox → Sort button.<br>Unclear clips wait in Review.<br><span class="kbd">/</span> search · <span class="kbd">←</span><span class="kbd">→</span> in player</p>
-<p class="side-foot-credit"><a href="https://github.com/ParaNyx" target="_blank" rel="noopener">Made by ParaNyx 🪵</a><br>Clip Vault v__VERSION__</p>
+<p class="side-foot-credit"><a href="https://github.com/ParaNyx" target="_blank" rel="noopener">Made by ParaNyx</a><br>Clip Vault v__VERSION__</p>
 </aside>
 <main class="content">
 <div class="mainbar">
@@ -698,7 +668,7 @@ input,textarea,select{cursor:auto}
 </div>
 <p id="noresults">No clips match that search.</p>
 __SECTIONS__
-<footer>Posters are a representative frame chosen from each clip. Raw masters are untouched — playback uses the original files. Full record lives in library.json; human-readable mapping in descriptions.csv. Record OBS straight into _inbox, then hit Sort inbox in the sidebar to file new clips and refresh this page (needs the page served via the Clip Vault shortcut; Sort-New-Clips.cmd in the ClipVault root remains as an emergency fallback).</footer>
+<footer>Posters are a representative frame chosen from each clip. Raw masters are untouched — playback uses the original files.</footer>
 </main>
 </div></div>
 <div id="activityPill" class="activity-pill" hidden><span class="spin"></span><span id="activityText">Sorting…</span><span id="activityPct"></span></div>
@@ -716,7 +686,7 @@ __SECTIONS__
    <button class="lb-nav" id="lbnext" title="Next (→)">›</button>
   </div>
   <div class="lb-meta"><h3 id="lbtitle"></h3><p id="lbmeta"></p><p id="lbdesc"></p><div id="lbPlaylists" class="lb-playlists"></div><div id="lbShareBox" class="lb-share" hidden></div>
-   <div class="lb-actions"><button id="lbsendreview" type="button">Send to review</button><button id="lbFav" type="button">☆ Favorite</button><button id="lbShare" type="button">🔗 Share</button><button id="lbdelete" type="button" class="danger">🗑 Delete</button><button id="lbrestore" type="button">Restore from trash</button><button id="lbpurge" type="button" class="danger">Delete forever</button></div>
+   <div class="lb-actions"><button id="lbsendreview" type="button">Send to review</button><button id="lbFav" type="button">☆ Favorite</button><button id="lbShare" type="button">Share</button><button id="lbdelete" type="button" class="danger">Delete</button><button id="lbrestore" type="button">Restore from trash</button><button id="lbpurge" type="button" class="danger">Delete forever</button></div>
   </div>
  </div>
 </div>
@@ -1162,7 +1132,7 @@ async function pollSortJob(jobId){
         stopSortPolling(); setSortUI(false, 0, '');
         sortBtn.disabled=false; refreshInboxLabel();
         const _rb=document.getElementById('redescribeBtn'); if(_rb) _rb.disabled=false;
-        showToast('Job failed (exit '+sj.exit_code+'). Log: _tools/runs/website-sort-*.log or website-redescribe-*.log.', true);
+        showToast('Job failed (exit '+sj.exit_code+'). Log: tools/runs/website-sort-*.log or website-redescribe-*.log.', true);
       }
     }catch(e){ /* keep polling */ }
   };
@@ -1314,7 +1284,7 @@ function renderShares(list){
   if(!list||!list.length){ lbShareBox.hidden=true; return; }
   lbShareBox.hidden=false;
   const s=list[0];
-  const a=document.createElement('a'); a.href=s.url; a.target='_blank'; a.rel='noopener'; a.textContent='🔗 '+s.url;
+  const a=document.createElement('a'); a.href=s.url; a.target='_blank'; a.rel='noopener'; a.textContent=s.url;
   const cp=document.createElement('button'); cp.type='button'; cp.className='chipbtn'; cp.textContent='Copy link';
   cp.addEventListener('click',async()=>{ try{ await navigator.clipboard.writeText(s.url); showToast('Share link copied.'); }catch(e){ showToast(s.url); } });
   const meta=document.createElement('span'); meta.className='lb-share-meta';
@@ -1339,9 +1309,9 @@ async function pollShare(clipId){
             current.dataset.shares=JSON.stringify(currentShares);
             const wasUploaded=current.dataset.uploaded==='1';
             current.dataset.uploaded='1';
-            if(!current.querySelector('.upbadge')){ const b=document.createElement('span'); b.className='upbadge'; b.textContent='🔗 LINKED'; const tw=current.querySelector('.thumbwrap'); if(tw) tw.appendChild(b); }
-            if(!current.querySelector('.cardlink') && job.share.url){ const a=document.createElement('a'); a.className='cardlink'; a.href=job.share.url; a.target='_blank'; a.rel='noopener'; a.title=job.share.url; a.textContent='🔗 Link'; const mt=current.querySelector('.meta'); if(mt) mt.appendChild(a); }
-            if(!wasUploaded){ const upBtn=document.querySelector('.fbtn[data-filter="Uploaded"]'); if(upBtn){ const m=upBtn.textContent.match(/\\((\\d+)\\)/); if(m) upBtn.textContent='☁ Uploaded ('+(+m[1]+1)+')'; } }
+            if(!current.querySelector('.upbadge')){ const b=document.createElement('span'); b.className='upbadge'; b.textContent='LINKED'; const tw=current.querySelector('.thumbwrap'); if(tw) tw.appendChild(b); }
+            if(!current.querySelector('.cardlink') && job.share.url){ const a=document.createElement('a'); a.className='cardlink'; a.href=job.share.url; a.target='_blank'; a.rel='noopener'; a.title=job.share.url; a.textContent='Link'; const mt=current.querySelector('.meta'); if(mt) mt.appendChild(a); }
+            if(!wasUploaded){ const upBtn=document.querySelector('.fbtn[data-filter="Uploaded"]'); if(upBtn){ const m=upBtn.textContent.match(/\\((\\d+)\\)/); if(m) upBtn.textContent='Uploaded ('+(+m[1]+1)+')'; } }
           }
         }
       } else if(job.status==='failed'){
@@ -1482,7 +1452,7 @@ document.addEventListener('keydown',e=>{
   const ctx=cv.getContext('2d');
   const reduced=window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   const SP=38, R=175;
-  let W=0,H=0,cols=0,rows=0,pts=[],raf=null;
+  let W=0,H=0,cols=0,rows=0,pts=[];
   const mouse={x:-9999,y:-9999};
   function resize(){
     const dpr=Math.min(window.devicePixelRatio||1,1.5);
@@ -1521,15 +1491,10 @@ document.addEventListener('keydown',e=>{
       ctx.beginPath(); ctx.arc(p.x,p.y, disp>0.04?1.9:1.1, 0, 6.2832); ctx.fill();
     }
   }
-  function loop(){ step(); raf=requestAnimationFrame(loop); }
-  function start(){ if(raf===null && !reduced) raf=requestAnimationFrame(loop); }
-  function stop(){ if(raf!==null){ cancelAnimationFrame(raf); raf=null; } }
   window.addEventListener('resize', resize);
-  window.addEventListener('pointermove', e=>{ mouse.x=e.clientX; mouse.y=e.clientY; if(reduced) step(); }, {passive:true});
-  document.addEventListener('pointerleave', ()=>{ mouse.x=-9999; mouse.y=-9999; });
-  document.addEventListener('visibilitychange', ()=>{ if(document.hidden) stop(); else start(); });
+  window.addEventListener('pointermove', e=>{ mouse.x=e.clientX; mouse.y=e.clientY; step(); }, {passive:true});
+  document.addEventListener('pointerleave', ()=>{ mouse.x=-9999; mouse.y=-9999; step(); });
   resize();
-  start();
 })();
 </script></body></html>
 """
