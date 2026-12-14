@@ -429,7 +429,7 @@ h2{display:flex;align-items:center;gap:10px;font-family:'Space Grotesk','Inter',
 h2 .dot{width:12px;height:12px;border-radius:50%;box-shadow:0 0 12px currentColor;display:inline-block}
 h2 small{color:var(--dim);font-family:'Inter',sans-serif;font-size:13px;letter-spacing:0}
 .empty-note{color:var(--dim);border:1px dashed #3a4152;border-radius:14px;padding:16px 18px;margin-top:16px}
-.day-head{margin:22px 2px 10px;font:600 12.5px 'Inter',sans-serif;letter-spacing:.06em;text-transform:uppercase;color:var(--dim)}
+.day-head{display:inline-block;margin:24px 2px 12px;padding:5px 12px;background:var(--panel2);border:1px solid var(--line);border-radius:999px;font:700 12.5px 'Inter',sans-serif;letter-spacing:.08em;text-transform:uppercase;color:var(--txt)}
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(315px,1fr));gap:18px;margin-top:16px}
 .card{background:linear-gradient(180deg,rgba(255,255,255,.055),rgba(255,255,255,.018));backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);border:1px solid var(--line);border-radius:14px;overflow:hidden;cursor:pointer;box-shadow:0 10px 30px -18px rgba(0,0,0,.7);
  opacity:0;transform:translateY(14px);transition:opacity .45s ease,transform .45s ease,box-shadow .2s,border-color .2s}
