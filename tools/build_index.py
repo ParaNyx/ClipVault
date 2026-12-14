@@ -665,6 +665,7 @@ input,textarea,select{cursor:auto}
 <aside class="sidebar">
 <div class="brand"><div class="logo-tile">CV</div><div><h1>CLIP VAULT</h1><p class="brand-sub">personal clip archive · sorted by game &amp; date</p></div><button id="sidebarHide" class="icon-btn" type="button" title="Collapse sidebar">‹</button></div>
 <button id="sortBtn" class="sort-btn" type="button" title="Check _inbox and sort any new OBS clips (worker identifies game + description)">⇓ Sort inbox</button>
+<button id="redescribeBtn" class="update-btn" type="button" title="Re-analyze clips already in your library and refresh their descriptions/slugs/posters in place (files don't move)">⟳ Redescribe library</button>
 <button id="checkUpdateBtn" class="update-btn" type="button" title="Check GitHub for a newer ClipVault version">Check for updates</button>
 <p class="side-label">Library</p>
 <nav class="side-nav">
@@ -1159,7 +1160,8 @@ async function pollSortJob(jobId){
       } else if(sj.status==='failed'){
         stopSortPolling(); setSortUI(false, 0, '');
         sortBtn.disabled=false; refreshInboxLabel();
-        showToast('Sorter failed (exit '+sj.exit_code+'). Log: _tools/runs/website-sort-*.log.', true);
+        const _rb=document.getElementById('redescribeBtn'); if(_rb) _rb.disabled=false;
+        showToast('Job failed (exit '+sj.exit_code+'). Log: _tools/runs/website-sort-*.log or website-redescribe-*.log.', true);
       }
     }catch(e){ /* keep polling */ }
   };
@@ -1276,6 +1278,25 @@ sortBtn.addEventListener('click', async ()=>{
     showToast(j.message); refreshInboxLabel();
   }catch(err){
     showToast('Could not start sorter: '+err.message, true);
+  }
+});
+const redescribeBtn=document.getElementById('redescribeBtn');
+redescribeBtn.addEventListener('click', async ()=>{
+  if(!location.protocol.startsWith('http')){
+    showToast('Open this page via the Clip Vault desktop shortcut (local server) to redescribe from here.', true);
+    return;
+  }
+  if(!await confirmModal('Re-analyze all clips already in your library and update their descriptions, slugs and posters in place? Files, categories, favorites and playlists do not move or change. A backup of library.json is made first.', 'Redescribe library')) return;
+  try{
+    const r=await fetch('/api/redescribe',{method:'POST',headers:{'Content-Type':'application/json','X-ClipVault-Token':SESSION_TOKEN},body:'{}'});
+    const j=await r.json().catch(()=>({ok:false,message:'bad response (HTTP '+r.status+')'}));
+    if(!r.ok || !j.ok) throw new Error(j.message||j.error||('HTTP '+r.status));
+    if(j.started){ redescribeBtn.disabled=true; showToast(j.message); pollSortJob(j.job_id); return; }
+    if(j.running && j.job_id){ pollSortJob(j.job_id); showToast(j.message); return; }
+    showToast(j.message);
+  }catch(err){
+    redescribeBtn.disabled=false;
+    showToast('Could not start redescribe: '+err.message, true);
   }
 });
 // ---- lightbox ----

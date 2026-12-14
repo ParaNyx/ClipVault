@@ -33,7 +33,7 @@
 
 - **Launch:** the Desktop shortcut starts a small local server on your PC and opens the vault website in your browser. That website *is* the app — sorting, reviewing, favorites, playlists, colors, sharing and updates all happen there.
 - **Record** however you like (OBS, Medal, ShareX, Game Bar…) into one folder: `CLIPS\_inbox`.
-- **Sort:** click **⇓ Sort inbox**. Clips are filed by game with a dated, descriptive name and a short description.
+- **Sort:** click **⇓ Sort inbox**. Clips are filed by game with a dated, descriptive name and a short description. Clips already in your library can be refreshed anytime with **⟳ Redescribe library** (descriptions/slugs/posters only — files don't move).
 - **Browse:** play, search, star favorites, build playlists, recolor/reorder categories.
 - **Share:** one click makes a browser-friendly copy and uploads it to Catbox for a direct MP4 link.
 - **Unsure clips never get guessed into place** — they wait in **Review** for your one-click decision.
@@ -183,6 +183,7 @@ _Maintainers:_ bump `VERSION` in `tools/clip_common.py` in the same PR as the ch
 |---|---|
 | `tools/serve_index.py` | Local server: website, sort trigger, review/share/update APIs |
 | `tools/extract_frames.py` | Grabs frames (4 base; audio-peak extras 15s+, dense extras over 30s) + metadata from inbox clips |
+| `tools/redescribe.py` | Refreshes descriptions/slugs/posters of existing library clips in place (backup first, no file moves) |
 | `tools/WORKER.md` | Standing instructions for the sorting worker |
 | `tools/apply_decisions.py` | Validates worker decisions, moves/renames files, updates `library.json` |
 | `tools/apply_review.py` | Website actions: review approvals, trash/restore/purge, favorites, playlists, colors, ordering |
@@ -198,15 +199,16 @@ Design backups live in `tools/backups/` if you ever want to roll the look back.
 
 ## What's new
 
+- **v1.3.5** (beta) - New **Redescribe library** button: re-analyzes clips already in your library and refreshes their descriptions, slugs and posters in place (with a `library.json` backup first) — files, categories, favorites and playlists don't move. Includes everything from the v1.3.3/v1.3.4 betas.
 - **v1.3.4** (beta) - Hotfix: sending a clip to review (or restoring/purging from the lightbox) no longer fails with a Windows file-in-use error when the clip was just playing — the player is released first and file moves retry briefly on transient locks, with a plain-language message if still locked.
-- **v1.3.3** - Security hardening batch from the baseline audit: state-changing requests now require the page's session token (websites can't press buttons), playlist-name XSS closed, library writes are atomic, release zips are staged from tracked files only, and the update pill no longer lingers after installing. Hardening throughout: contained file paths, capped request bodies and zip extraction, own-profile tool lookup, formula-safe CSV export, least-privilege CI token.
+- **v1.3.3** (beta) - Security hardening batch from the baseline audit: state-changing requests now require the page's session token (websites can't press buttons), playlist-name XSS closed, library writes are atomic, release zips are staged from tracked files only, and the update pill no longer lingers after installing. Hardening throughout: contained file paths, capped request bodies and zip extraction, own-profile tool lookup, formula-safe CSV export, least-privilege CI token.
 - **v1.3.2** - Launch guard: starting a different Clip Vault version while one is already running now shows a clear warning instead of silently serving the stale version; the update pill can expand a short What's new summary in place. CI gains synthetic-media tests for the frame/audio extraction pipeline.
 - **v1.3.1** (beta) - Sorter accuracy polish: silent audio tracks no longer produce junk audio-peak frames (loudness gate - finite peaks only, silent-track floor, peaks must stand above the clip's median level). Clips 15-30s now also get up to 2 gated audio-peak frames; over 30s unchanged.
-- **v1.3.0** (beta) - Sorter accuracy beta: clips over 30s get dense + audio-peak frames and higher-resolution frame extraction, descriptions can run a little longer on long clips, and a word-count guardrail keeps description style consistent.
 
 <details>
 <summary><b>Older releases</b></summary>
 
+- **v1.3.0** (beta) - Sorter accuracy beta: clips over 30s get dense + audio-peak frames and higher-resolution frame extraction, descriptions can run a little longer on long clips, and a word-count guardrail keeps description style consistent.
 - **v1.2.10** - Day subheadings inside game categories are easier to read (brighter pill styling instead of dim grey text).
 - **v1.2.9** - Game categories are now grouped by recording day (newest first, with day subheadings); Review/Favorites stay flat. Fixed a race where deleting clips quickly could show a network error while the server still applied the action.
 - **v1.2.8** - Fixed the website not refreshing after sorting finishes (no-cache headers + cache-busting reload, so the newly sorted library actually appears), and tuned sorter recognition/description instructions (full-size frame checks for HUD cues).
