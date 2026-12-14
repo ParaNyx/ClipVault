@@ -1,5 +1,5 @@
 """Shared routing helpers for the clip-library tools."""
-import json, os, re, shutil, statistics
+import json, os, re, shutil, statistics, time
 from pathlib import Path
 
 PROJECT = Path(__file__).resolve().parent.parent  # repo root (e.g. <repo>)
@@ -8,7 +8,7 @@ LIBRARY = Path(os.environ.get("CLIPVAULT_LIBRARY") or (_sibling if _sibling.is_d
 ROOT = LIBRARY  # media library root (legacy alias used for clip paths)
 TOOLS = PROJECT/"tools"
 
-VERSION = "1.3.3"
+VERSION = "1.3.4"
 
 
 def parse_version(text):
@@ -246,10 +246,22 @@ def unique_dest(dest):
 
 def move_file(src, dest):
     dest.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        src.rename(dest)
-    except OSError:
-        shutil.move(str(src), str(dest))
+    last = None
+    for _attempt in range(16):
+        try:
+            src.rename(dest)
+            return
+        except PermissionError as e:
+            # Windows: file briefly locked by a player/stream/antivirus.
+            # Retry for a few seconds before giving up with a clear error.
+            last = e
+            time.sleep(0.25)
+        except OSError:
+            shutil.move(str(src), str(dest))
+            return
+    raise PermissionError(
+        f"clip file is in use by another program (video player, Explorer preview, "
+        f"or antivirus scan): {src}") from last
 
 def fingerprint(size, duration):
     return f"{size}:{round(duration)}"

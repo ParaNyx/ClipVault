@@ -1388,9 +1388,16 @@ cards.forEach(c=>c.addEventListener('click',e=>{
 document.getElementById('lbclose').addEventListener('click',closeLb);
 document.getElementById('lbprev').addEventListener('click',e=>{e.stopPropagation(); step(-1);});
 document.getElementById('lbnext').addEventListener('click',e=>{e.stopPropagation(); step(1);});
+function releaseVideo(){
+  try{ vid.pause(); }catch(e){}
+  vid.removeAttribute('src');
+  try{ vid.load(); }catch(e){}
+}
 sendBtn.addEventListener('click',()=>{
   if(!current) return;
-  submitReview({action:'send_to_review', id:+current.dataset.id, reason:'sent to review from website'}, sendBtn, 'Moved to review');
+  const clipId=+current.dataset.id;
+  releaseVideo();
+  setTimeout(()=>submitReview({action:'send_to_review', id:clipId, reason:'sent to review from website'}, sendBtn, 'Moved to review'), 300);
 });
 lbDelete.addEventListener('click',()=>{
   if(!current) return;
@@ -1401,12 +1408,14 @@ lbDelete.addEventListener('click',()=>{
 });
 lbRestore.addEventListener('click',()=>{
   if(!current) return;
-  submitReview({action:'restore', id:+current.dataset.id}, lbRestore, 'Restored');
+  const clipId=+current.dataset.id;
+  releaseVideo();
+  setTimeout(()=>submitReview({action:'restore', id:clipId}, lbRestore, 'Restored'), 300);
 });
 lbPurge.addEventListener('click',async ()=>{
   if(!current) return;
   const ok=await confirmModal('Permanently delete "'+current.dataset.title+'"? This cannot be undone.','Delete forever');
-  if(ok) submitReview({action:'purge', id:+current.dataset.id}, lbPurge, 'Deleted forever');
+  if(ok){ const clipId=+current.dataset.id; releaseVideo(); setTimeout(()=>submitReview({action:'purge', id:clipId}, lbPurge, 'Deleted forever'), 300); }
 });
 lbFav.addEventListener('click',()=>{
   if(!current) return;
