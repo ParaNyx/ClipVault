@@ -37,7 +37,7 @@ import argparse, json, re, subprocess, sys
 from pathlib import Path
 from datetime import datetime
 
-from clip_common import dest_for, unique_dest, move_file, SLUG_RE, GAMES, sanitize_text, write_last_sort, canonical_game, valid_game_name, PROJECT, LIBRARY
+from clip_common import atomic_write_json, contained_path, dest_for, unique_dest, move_file, SLUG_RE, GAMES, sanitize_text, write_last_sort, canonical_game, valid_game_name, PROJECT, LIBRARY
 ROOT = LIBRARY
 TOOLS = PROJECT/"tools"
 LIB = PROJECT/"library.json"
@@ -50,9 +50,7 @@ def _load_lib():
     return {"version": 1, "clips": [], "playlists": [], "game_colors": {}, "game_order": []}
 
 def _save_lib(lib):
-    tmp = LIB.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(lib, indent=2, ensure_ascii=False), encoding="utf-8")
-    tmp.replace(LIB)
+    atomic_write_json(LIB, lib)
 
 def _by_id(lib, rid):
     for c in lib["clips"]:
@@ -85,8 +83,8 @@ def apply_decisions_list(decisions, rebuild=True):
                 n = 0
                 for rec in list(lib["clips"]):
                     if rec["status"] == "trashed":
-                        f = ROOT/rec["rel_path"]
-                        if f.is_file() and f.resolve().is_relative_to(TRASH_DIR.resolve()):
+                        f = contained_path(ROOT, rec.get("rel_path"))
+                        if f is not None and f.is_file() and f.resolve().is_relative_to(TRASH_DIR.resolve()):
                             f.unlink()
                         purged_ids.add(rec["id"]); n += 1
                 changed = True
@@ -95,7 +93,7 @@ def apply_decisions_list(decisions, rebuild=True):
                 continue
             if action == "playlist_create":
                 name = sanitize_text(d.get("name") or "")[:60]
-                if not (1 <= len(name) <= 60) or any(ord(ch) < 32 for ch in name):
+                if not (1 <= len(name) <= 60) or any(ord(ch) < 32 or ch in "<>" for ch in name):
                     raise ValueError("invalid playlist name")
                 pls = lib.setdefault("playlists", [])
                 if any((p.get("name") or "").lower() == name.lower() for p in pls):
@@ -175,7 +173,9 @@ def apply_decisions_list(decisions, rebuild=True):
             rec = _by_id(lib, rid)
             if rec is None:
                 raise ValueError(f"no library record with id {rid}")
-            src = ROOT/rec["rel_path"]
+            src = contained_path(ROOT, rec.get("rel_path"))
+            if src is None:
+                raise ValueError(f"record path escapes library: {rec.get('rel_path')!r}")
             if not src.is_file():
                 raise ValueError(f"file missing on disk: {rec['rel_path']}")
 
@@ -203,7 +203,10 @@ def apply_decisions_list(decisions, rebuild=True):
                     raise ValueError("record is not in trash")
                 if not src.resolve().is_relative_to(TRASH_DIR.resolve()):
                     raise ValueError("trashed file is not inside _trash")
-                dest = unique_dest(ROOT/rec.get("trashed_from", rec["rel_path"]))
+                _dest = contained_path(ROOT, rec.get("trashed_from", rec["rel_path"]))
+                if _dest is None:
+                    raise ValueError("restore path escapes library")
+                dest = unique_dest(_dest)
                 move_file(src, dest)
                 rec["status"] = rec.get("pre_trash_status", "sorted")
                 rec["rel_path"] = dest.relative_to(ROOT).as_posix()

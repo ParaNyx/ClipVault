@@ -48,8 +48,24 @@ foreach ($d in @($stage, $releaseDir)) {
     New-Item -ItemType Directory -Force $d | Out-Null
 }
 
-$excludeTop = @(".git", "dist", "_update", "index.html", "thumbs", "descriptions.csv")
-Get-ChildItem $repoRoot -Force | Where-Object { $_.Name -notin $excludeTop } | Copy-Item -Destination $stage -Recurse -Force
+# Stage tracked files only. Copying the live tree would also ship
+# gitignored runtime state (sorter logs/runs, stray media) into the
+# public zip -- git status cannot see those files, so they must be
+# excluded by construction, not by a blocklist.
+if (-not $isGit) { throw "Release builds must run in a git checkout (staging copies tracked files only) - clone the repo first" }
+$tracked = git ls-files
+if ($LASTEXITCODE -ne 0) { throw "git ls-files failed" }
+foreach ($rel in $tracked) {
+    $srcFile = Join-Path $repoRoot $rel
+    if (-not (Test-Path $srcFile -PathType Leaf)) { continue }
+    $dstFile = Join-Path $stage $rel
+    New-Item -ItemType Directory -Force (Split-Path $dstFile -Parent) | Out-Null
+    Copy-Item $srcFile $dstFile -Force
+}
+foreach ($bad in @("tools\runs", "tools\worker.log", "tools\last-sort.json", "_update", "thumbs", "index.html", "descriptions.csv")) {
+    $badPath = Join-Path $stage $bad
+    if (Test-Path $badPath) { Remove-Item -Recurse -Force $badPath }
+}
 foreach ($promo in @("docs\demo.gif", "docs\screenshots")) {
     $pp = Join-Path $stage $promo
     if (Test-Path $pp) { Remove-Item -Recurse -Force $pp }
@@ -66,6 +82,14 @@ $verText = (tar -xOf $zip tools/clip_common.py | Out-String)
 $expected = 'VERSION = "' + $ver + '"'
 if ($size -lt 100000 -or $entries -lt 40 -or -not $verText.Contains($expected)) {
     throw "Zip assertion failed (bytes=$size entries=$entries) - refusing to continue"
+}
+$entryNames = tar -tf $zip
+$forbidden = $entryNames | Where-Object { $_ -match '(^|/)worker\.log$|(^|/)tools/runs/|(^|/)last-sort\.json$|(^|/)descriptions\.csv$|(^|/)index\.html$|\.(mp4|mov|mkv|avi|webm|m4v)$' }
+if ($forbidden) { throw "Zip contains forbidden runtime/private entries: $($forbidden -join ', ')" }
+$stageLib = Join-Path $stage "library.json"
+if (Test-Path $stageLib) {
+    $libObj = Get-Content $stageLib -Raw | ConvertFrom-Json
+    if ($libObj.clips -and $libObj.clips.Count -gt 0) { throw "Staged library.json is not the empty starter (clips present) - refusing to ship it" }
 }
 
 $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()

@@ -65,15 +65,12 @@ foreach ($sub in @("_inbox", "_review", "_trash")) {
         Write-Output "Created $p"
     }
 }
-# Pillow is needed by the sorter/indexer
+# Pillow is needed by the sorter/indexer (pinned in requirements.txt).
+# Always run pip so the pinned version is enforced even if an older
+# Pillow happens to be importable already.
 if ($pythonCmd) {
-    try {
-        & $pythonCmd -c "import PIL" 2>$null
-        if ($LASTEXITCODE -ne 0) { throw "missing" }
-    } catch {
-        Write-Output "Installing Pillow ($pythonCmd -m pip install Pillow)..."
-        & $pythonCmd -m pip install Pillow
-    }
+    Write-Output "Installing Python dependencies from requirements.txt..."
+    & $pythonCmd -m pip install -r (Join-Path $PSScriptRoot "requirements.txt")
 } else {
     Write-Warning "Skipping Pillow install - Python was not found (see warning above). Re-run Install.bat from a fresh terminal once Python is installed."
 }

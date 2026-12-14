@@ -14,7 +14,7 @@ from datetime import datetime, timedelta
 from concurrent.futures import ThreadPoolExecutor
 
 PROJECT = Path(__file__).resolve().parent.parent   # repo root (e.g. <repo>)
-from clip_common import LIBRARY as ROOT, VERSION
+from clip_common import LIBRARY as ROOT, VERSION, contained_path
 LIB = PROJECT/"library.json"
 THUMBS = PROJECT/"thumbs"; THUMBS.mkdir(exist_ok=True)
 GAME_ORDER = ["Review", "DayZ", "Rob Run", "Wardogs", "Montages", "Desktop", "Trash"]
@@ -32,14 +32,13 @@ def purge_expired_trash(lib):
     for c in lib["clips"]:
         if c.get("status") == "trashed":
             exp = None
+            f = contained_path(ROOT, c.get("rel_path"))
             try:
                 exp = datetime.fromisoformat(c.get("trashed_at", ""))
             except Exception:
-                f = ROOT/c["rel_path"]
-                if f.is_file():
+                if f is not None and f.is_file():
                     exp = datetime.fromtimestamp(f.stat().st_mtime)
             if exp is not None and (now - exp).days >= 30:
-                f = ROOT/c["rel_path"]
                 try:
                     if f.is_file() and f.resolve().is_relative_to(TRASH_DIR.resolve()):
                         f.unlink()
@@ -73,10 +72,28 @@ def default_color(name):
     r, g, b = colorsys.hls_to_rgb((h % 360) / 360.0, 0.62, 0.52)
     return "#%02x%02x%02x" % (round(r*255), round(g*255), round(b*255))
 
+def json_for_html(obj):
+    """json.dumps safe to embed inside a <script> block.
+
+    Escaping < > & ' as unicode escapes keeps user-controlled strings
+    (playlist names, labels) from breaking out of the script element.
+    """
+    bs = chr(92)
+    return (json.dumps(obj, ensure_ascii=False)
+            .replace("<", bs + "u003c").replace(">", bs + "u003e")
+            .replace("&", bs + "u0026").replace("'", bs + "u0027"))
+
+
+def csv_safe(v):
+    """Prefix spreadsheet-formula leading characters so cells stay text."""
+    s = "" if v is None else str(v)
+    return "'" + s if s[:1] in ("=", "+", "-", "@", "\t", "\r") else s
+
+
 def find_ffmpeg():
     w = shutil.which("ffmpeg")
     if w: return w
-    cands = sorted(glob.glob(r"C:\Users\*\AppData\Local\CapCut\Apps\*\ffmpeg.exe"), reverse=True)
+    cands = sorted(glob.glob(str(Path.home() / "AppData/Local/CapCut/Apps" / "*" / "ffmpeg.exe")), reverse=True)
     if cands: return cands[0]
     raise SystemExit("ffmpeg not found (looked on PATH and in CapCut Apps)")
 
@@ -84,8 +101,8 @@ def ensure_poster(clip):
     out = THUMBS/f"{Path(clip['filename']).stem}.jpg"
     if out.exists() and out.stat().st_size > 5000:
         return None
-    src = ROOT/clip["rel_path"]
-    if not src.is_file():
+    src = contained_path(ROOT, clip.get("rel_path"))
+    if src is None or not src.is_file():
         return f"missing source for {clip['filename']}"
     pct = clip.get("poster_pct", 35)
     dur = clip.get("duration") or 60
@@ -812,6 +829,7 @@ const io=new IntersectionObserver(es=>es.forEach(e=>{if(e.isIntersecting){e.targ
 cards.forEach(c=>io.observe(c));
 apply();
 // ---- new-clip highlighting: category glows until viewed ----
+const SESSION_TOKEN="__CLIPVAULT_SESSION_TOKEN__";
 const LAST_SORT_TS=__LASTSORT__;
 const LAST_SORT_LABEL=__LASTSORTLABEL__;
 const PLAYLISTS_DATA=__PLAYLISTDATA__;
@@ -878,7 +896,7 @@ async function submitReview(payload, btn, doneLabel, alreadyBusy){
   let old=null;
   try{
     if(btn){ old=btn.textContent; btn.disabled=true; btn.textContent='Working…'; }
-    const r=await fetch('/api/review',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({decisions:payloads})});
+    const r=await fetch('/api/review',{method:'POST',headers:{'Content-Type':'application/json','X-ClipVault-Token':SESSION_TOKEN},body:JSON.stringify({decisions:payloads})});
     const j=await r.json().catch(()=>({ok:false,error:'bad response (HTTP '+r.status+')'}));
     if(!r.ok || !j.ok) throw new Error((j.results&&j.results.find(x=>!x.ok)&&j.results.find(x=>!x.ok).message)||j.error||('HTTP '+r.status));
     showToast(doneLabel+' — reloading…');
@@ -1130,7 +1148,7 @@ async function pollSortJob(jobId){
   stopSortPolling();
   const tick=async()=>{
     try{
-      const r=await fetch('/api/sort-status?job='+encodeURIComponent(jobId));
+      const r=await fetch('/api/sort-status?job='+encodeURIComponent(jobId),{headers:{'X-ClipVault-Token':SESSION_TOKEN}});
       const sj=await r.json();
       if(sj.status==='running'){
         setSortUI(true, sj.progress||0, sj.phase, sj.started_at);
@@ -1160,7 +1178,7 @@ refreshInboxLabel();
 async function resumeSortIndicator(){
   if(!location.protocol.startsWith('http')) return;
   try{
-    const r=await fetch('/api/current-job'); const j=await r.json();
+    const r=await fetch('/api/current-job',{headers:{'X-ClipVault-Token':SESSION_TOKEN}}); const j=await r.json();
     if(j.job && j.job.status==='running') pollSortJob(j.job.job_id);
   }catch(e){}
 }
@@ -1168,7 +1186,7 @@ resumeSortIndicator();
 async function resumeShareIndicator(){
   if(!location.protocol.startsWith('http')) return;
   try{
-    const r=await fetch('/api/current-share'); const j=await r.json();
+    const r=await fetch('/api/current-share',{headers:{'X-ClipVault-Token':SESSION_TOKEN}}); const j=await r.json();
     if(j.job && j.job.status==='running' && j.job.clip_id) pollShare(j.job.clip_id);
   }catch(e){}
 }
@@ -1189,6 +1207,10 @@ async function checkForUpdates(force,announced){
 }
 let lastUpdate=null;
 function showUpdatePill(j){
+  if(!j.update_available || !j.latest_version || j.current_version===j.latest_version){
+    document.getElementById('updatePill').hidden=true;
+    return;
+  }
   lastUpdate=j;
   const link=document.getElementById('updateLink');
   document.getElementById('updateText').textContent='Update available: v'+j.latest_version+' (you have v'+j.current_version+')';
@@ -1204,7 +1226,7 @@ function pollForServerRestart(){
   let tries=0;
   const t=setInterval(async()=>{
     tries++;
-    try{ const r=await fetch('/api/update-status'); if(r.ok){ clearInterval(t); reloadFresh(); } }catch(e){}
+    try{ const r=await fetch('/api/update-status'); if(r.ok){ clearInterval(t); try{ sessionStorage.setItem('cv_just_updated', lastUpdate ? lastUpdate.latest_version : '1'); }catch(e){} reloadFresh(); } }catch(e){}
     if(tries>45){ clearInterval(t); showToast('Update started but the server did not come back within ~90 seconds. Check _update/update-apply.log, or relaunch via the Desktop shortcut.', true); }
   },2000);
 }
@@ -1215,7 +1237,7 @@ document.getElementById('updateInstallBtn').addEventListener('click', async ()=>
   btn.disabled=true; btn.textContent='Installing\u2026';
   let started=false;
   try{
-    const r=await fetch('/api/update/apply',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
+    const r=await fetch('/api/update/apply',{method:'POST',headers:{'Content-Type':'application/json','X-ClipVault-Token':SESSION_TOKEN},body:'{}'});
     const j=await r.json().catch(()=>({}));
     if(!r.ok||!j.ok) throw new Error(j.error||('HTTP '+r.status));
     started=true;
@@ -1238,14 +1260,15 @@ checkUpdateBtn.addEventListener('click', async ()=>{
   await checkForUpdates(true,true);
   checkUpdateBtn.disabled=false; checkUpdateBtn.textContent=old;
 });
-checkForUpdates(false,false);
+let _justUpdated=false; try{ _justUpdated=!!sessionStorage.getItem('cv_just_updated'); sessionStorage.removeItem('cv_just_updated'); }catch(e){}
+checkForUpdates(_justUpdated,false);
 sortBtn.addEventListener('click', async ()=>{
   if(!location.protocol.startsWith('http')){
     showToast('Open this page via the Clip Vault desktop shortcut (local server) to sort from here — or run Sort-New-Clips.cmd in <repo>.', true);
     return;
   }
   try{
-    const r=await fetch('/api/sort',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
+    const r=await fetch('/api/sort',{method:'POST',headers:{'Content-Type':'application/json','X-ClipVault-Token':SESSION_TOKEN},body:'{}'});
     const j=await r.json().catch(()=>({ok:false,message:'bad response (HTTP '+r.status+')'}));
     if(!j.ok) throw new Error(j.message||j.error||('HTTP '+r.status));
     if(j.started){ showToast(j.message); pollSortJob(j.job_id); return; }
@@ -1282,7 +1305,7 @@ async function pollShare(clipId){
   if(sharePoll) clearInterval(sharePoll);
   const tick=async()=>{
     try{
-      const r=await fetch('/api/share-status?id='+clipId); const j=await r.json();
+      const r=await fetch('/api/share-status?id='+clipId,{headers:{'X-ClipVault-Token':SESSION_TOKEN}}); const j=await r.json();
       const job=j.job; if(!job) return;
       if(job.status==='done'){
         clearInterval(sharePoll); sharePoll=null; setSortUI(false,0,'');
@@ -1400,7 +1423,7 @@ lbShare.addEventListener('click',async ()=>{
   if(!ok) return;
   try{
     setSortUI(true,5,'Starting share…',null);
-    const r=await fetch('/api/share',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:clipId})});
+    const r=await fetch('/api/share',{method:'POST',headers:{'Content-Type':'application/json','X-ClipVault-Token':SESSION_TOKEN},body:JSON.stringify({id:clipId})});
     const j=await r.json().catch(()=>({ok:false,message:'bad response (HTTP '+r.status+')'}));
     if(!j.ok) throw new Error(j.message||j.error||('HTTP '+r.status));
     showToast(j.message||'Sharing started…');
@@ -1493,10 +1516,10 @@ document.addEventListener('keydown',e=>{
         .replace("__FILTERS__", filter_btns)
         .replace("__TRASHCOUNT__", str(len(trashed)))
         .replace("__PLAYLIST_BUTTONS__", playlist_buttons)
-        .replace("__PLAYLISTDATA__", json.dumps(playlist_data))
+        .replace("__PLAYLISTDATA__", json_for_html(playlist_data))
         .replace("__FREE__", f"{shutil.disk_usage(ROOT).free/1e9:.1f} GB")
-        .replace("__LASTSORT__", json.dumps(last_ts))
-        .replace("__LASTSORTLABEL__", json.dumps(last_label))
+        .replace("__LASTSORT__", json_for_html(last_ts))
+        .replace("__LASTSORTLABEL__", json_for_html(last_label))
         .replace("__SECTIONS__", "".join(sections_html)))
 
     tmp_out = PROJECT/"index.html.tmp"
@@ -1509,9 +1532,9 @@ document.addEventListener('keydown',e=>{
         w = csv.writer(f)
         w.writerow(["id","game","status","filename","rel_path","date","duration_s","size_bytes","slug","description","poster_pct","review_reason","trashed_at"])
         for c in sorted(clips, key=lambda x: x["id"]):
-            w.writerow([c["id"], c["game"], c.get("status","sorted"), c["filename"], c["rel_path"], c.get("date",""),
+            w.writerow([csv_safe(x) for x in [c["id"], c["game"], c.get("status","sorted"), c["filename"], c["rel_path"], c.get("date",""),
                         c.get("duration",""), c.get("size",""), c.get("slug",""), c.get("description",""),
-                        c.get("poster_pct",""), c.get("review_reason",""), c.get("trashed_at","")])
+                        c.get("poster_pct",""), c.get("review_reason",""), c.get("trashed_at","")]])
 
     missing = [c["filename"] for c in display if not c["_exists"]]
     print(f"index -> {out} ({out.stat().st_size/1024:.0f} KB), clips={len(display)}, review={counts.get('Review',0)}, trash={len(trashed)}, new={new_display_count}, runtime={runtime_txt}, size={fmt_size(total_size)}")

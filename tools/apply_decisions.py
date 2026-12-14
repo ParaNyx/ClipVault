@@ -13,7 +13,7 @@ import argparse, json, re, shutil, subprocess, sys
 from pathlib import Path
 from datetime import datetime
 
-from clip_common import dest_for, unique_dest, move_file as move, SLUG_RE, GAMES, sanitize_text, description_ok, write_last_sort, canonical_game, valid_game_name, PROJECT, LIBRARY
+from clip_common import atomic_write_json, dest_for, unique_dest, move_file as move, SLUG_RE, GAMES, sanitize_text, description_ok, write_last_sort, canonical_game, valid_game_name, PROJECT, LIBRARY
 ROOT = LIBRARY
 TOOLS = PROJECT/"tools"
 LIB = PROJECT/"library.json"
@@ -81,6 +81,10 @@ def main():
         if src.parent.resolve() != INBOX.resolve():
             results.append((tid, "ERROR", f"source not directly in inbox refused: {src}"))
             continue
+        is_junction = getattr(src, "is_junction", lambda: False)()
+        if src.is_symlink() or is_junction or src.resolve().parent != INBOX.resolve():
+            results.append((tid, "ERROR", f"linked source refused (must be a regular file in inbox): {src}"))
+            continue
         if not src.is_file():
             results.append((tid, "ERROR", f"source missing: {src}"))
             continue
@@ -145,7 +149,27 @@ def main():
         lib["clips"].append(rec); seen_fp[fp] = rec; new_ids.append(rec["id"]); next_id += 1
         results.append((tid, "REVIEW", f"_review/{dest.name} — {why}"))
 
-    LIB.write_text(json.dumps(lib, indent=2, ensure_ascii=False), encoding="utf-8")
+    # Merge back into the freshest on-disk library so edits made via the
+    # website during the sort are not clobbered, then write atomically.
+    try:
+        disk_lib = json.loads(LIB.read_text(encoding="utf-8")) if LIB.is_file() else None
+    except Exception:
+        disk_lib = None
+    if isinstance(disk_lib, dict) and isinstance(disk_lib.get("clips"), list):
+        disk_fps = {c.get("fingerprint") for c in disk_lib["clips"]}
+        next_disk_id = (max((c["id"] for c in disk_lib["clips"]), default=0) + 1)
+        remap = {}
+        for rec in lib["clips"]:
+            if rec["id"] in new_ids and rec.get("fingerprint") not in disk_fps:
+                old_id = rec["id"]
+                rec["id"] = next_disk_id
+                next_disk_id += 1
+                remap[old_id] = rec["id"]
+                disk_lib["clips"].append(rec)
+        if remap:
+            new_ids = [remap.get(i, i) for i in new_ids]
+        lib = disk_lib
+    atomic_write_json(LIB, lib)
     if new_ids:
         write_last_sort(new_ids, "inbox sort")
 
@@ -156,7 +180,7 @@ def main():
     with open(TOOLS/"worker.log", "a", encoding="utf-8") as log:
         log.write(f"\n=== run {stamp} workdir={work} ===\n")
         for tid, st, msg in results:
-            log.write(f"{tid} {st} {msg}\n")
+            log.write(f"{tid} {st} {' '.join(str(msg).splitlines())}\n")
 
     for tid, st, msg in results:
         print(f"{tid} {st:7s} {msg}")
