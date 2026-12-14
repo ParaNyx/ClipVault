@@ -12,6 +12,7 @@
 tools/runs/
 tools/worker.log
 tools/last-sort.json
+library.json.bak-*
 tools/__pycache__/
 __pycache__/
 *.tmp

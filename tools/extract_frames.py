@@ -64,11 +64,16 @@ def main():
     ap.add_argument("--inbox", default=str(ROOT/"_inbox"))
     ap.add_argument("--workdir", default="")
     ap.add_argument("--min-age-sec", type=int, default=10)
+    ap.add_argument("--manifest", default="", help="JSON list of {path} entries; overrides --inbox")
     args = ap.parse_args()
 
     inbox = Path(args.inbox)
     inbox.mkdir(parents=True, exist_ok=True)
-    files = sorted(p for p in inbox.iterdir() if p.is_file() and p.suffix.lower() in EXTS)
+    if args.manifest:
+        entries = json.loads(Path(args.manifest).read_text(encoding="utf-8"))
+        files = [Path(e.get("source_path") or e.get("path")) for e in entries]
+    else:
+        files = sorted(p for p in inbox.iterdir() if p.is_file() and p.suffix.lower() in EXTS)
 
     now = time.time()
     ready, skipped = [], []

@@ -56,10 +56,26 @@ def clip_id_from_link_name(name):
         return None
 
 
+def _prune_old_workdirs(parent, days=7):
+    """Remove stale redescribe workdirs (frames/sheets) older than `days`."""
+    import time as _time
+    cutoff = _time.time() - days * 86400
+    try:
+        siblings = list(Path(parent).iterdir())
+    except Exception:
+        return
+    for sibling in siblings:
+        try:
+            if sibling.is_dir() and sibling.stat().st_mtime < cutoff:
+                shutil.rmtree(sibling, ignore_errors=True)
+        except OSError:
+            continue
+
+
 def prepare(workdir):
     workdir = Path(workdir)
-    inbox = workdir / "inbox"
-    inbox.mkdir(parents=True, exist_ok=True)
+    workdir.mkdir(parents=True, exist_ok=True)
+    _prune_old_workdirs(workdir.parent)
     lib = load_lib()
     manifest = []
     skipped = []
@@ -68,32 +84,23 @@ def prepare(workdir):
         if src is None or not src.is_file():
             skipped.append({"id": clip["id"], "reason": "file missing or path escapes library"})
             continue
-        link_name = link_name_for(clip)
-        link = inbox / link_name
-        if link.exists() or link.is_symlink():
-            link.unlink()
-        try:
-            os.link(src, link)
-        except OSError:
-            try:
-                os.symlink(src, link)
-            except OSError:
-                shutil.copy2(src, link)
         manifest.append({
             "id": clip["id"],
             "rel_path": clip.get("rel_path"),
             "filename": clip.get("filename"),
-            "link_name": link_name,
+            "source_path": str(src),
+            "temp_id": f"c{len(manifest) + 1:03d}",
             "status": clip.get("status"),
             "old_slug": clip.get("slug", ""),
             "old_description": clip.get("description", ""),
         })
     (workdir / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
     (workdir / "prepare-skipped.json").write_text(json.dumps(skipped, indent=2), encoding="utf-8")
-    print(f"redescribe prepare: {len(manifest)} clip(s) linked, {len(skipped)} skipped")
+    print(f"redescribe prepare: {len(manifest)} clip(s) manifested, {len(skipped)} skipped")
     if manifest:
         r = subprocess.run([sys.executable, str(TOOLS / "extract_frames.py"),
-                            "--inbox", str(inbox), "--workdir", str(workdir),
+                            "--manifest", str(workdir / "manifest.json"),
+                            "--workdir", str(workdir),
                             "--min-age-sec", "0"])
         if r.returncode != 0:
             raise SystemExit(f"extract_frames failed with exit code {r.returncode}")

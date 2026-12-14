@@ -1017,7 +1017,7 @@ document.getElementById('sidebarHide')?.addEventListener('click',()=>setSidebarC
 async function refreshDiskFree(){
   if(!location.protocol.startsWith('http')) return;
   try{
-    const r=await fetch('/api/disk-status'); const j=await r.json();
+    const r=await fetch('/api/disk-status',{headers:{'X-ClipVault-Token':SESSION_TOKEN}}); const j=await r.json();
     const el=document.getElementById('freeSpace');
     if(el && j.free_gb) el.textContent=j.free_gb;
   }catch(e){}
@@ -1135,7 +1135,7 @@ async function pollSortJob(jobId){
 async function refreshInboxLabel(){
   if(!location.protocol.startsWith('http')){ sortBtn.textContent='⇓ Sort inbox (via Clip Vault shortcut)'; return; }
   try{
-    const r=await fetch('/api/inbox-status'); const j=await r.json();
+    const r=await fetch('/api/inbox-status',{headers:{'X-ClipVault-Token':SESSION_TOKEN}}); const j=await r.json();
     const n=(j.ready||[]).length, w=(j.writing||[]).length;
     sortBtn.textContent = !j.opencode_available ? ('\u21d3 Sort inbox (needs OpenCode)') : (n ? ('\u21d3 Sort inbox ('+n+' new)') : (w ? '\u21d3 Inbox: recording\u2026' : '\u21d3 Sort inbox'));
     sortBtn.title = j.sorter_model ? ('Sort using '+j.sorter_model) : 'Sort using your OpenCode default model (vision-capable model required)';
@@ -1164,7 +1164,7 @@ async function checkForUpdates(force,announced){
     return null;
   }
   try{
-    const r=await fetch('/api/update-status'+(force?'?force=1':''));
+    const r=await fetch('/api/update-status'+(force?'?force=1':''),{headers:{'X-ClipVault-Token':SESSION_TOKEN}});
     const j=await r.json();
     if(!j.ok) throw new Error(j.error||'check failed');
     if(j.update_available){ showUpdatePill(j); if(announced) showToast('ClipVault v'+j.latest_version+' is available - see the pill bottom-right.'); }
