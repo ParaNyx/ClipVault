@@ -82,7 +82,7 @@ recorder → CLIPS\_inbox
              │
              ▼  you click "Sort inbox"
   extract_frames.py        local Python + ffmpeg: probes each clip and
-             │             extracts 4 frames per clip (+ audio-peak extras 15s+, dense extras over 30s) + a contact sheet
+             │             extracts 4 frames per clip (+ dense/audio-peak extras on every clip) + a contact sheet
              ▼
   OpenCode worker          a vision model looks at the contact sheets and
              │             writes one decision per clip: game, slug
@@ -182,7 +182,7 @@ _Maintainers:_ bump `VERSION` in `tools/clip_common.py` in the same PR as the ch
 | Piece | What it does |
 |---|---|
 | `tools/serve_index.py` | Local server: website, sort trigger, review/share/update APIs |
-| `tools/extract_frames.py` | Grabs frames (4 base; audio-peak extras 15s+, dense extras over 30s) + metadata from inbox clips |
+| `tools/extract_frames.py` | Grabs frames (4 base + dense/audio-peak extras on every clip) + metadata from inbox clips |
 | `tools/redescribe.py` | Refreshes descriptions/slugs/posters of existing library clips in place (backup first, no file moves) |
 | `tools/WORKER.md` | Standing instructions for the sorting worker |
 | `tools/apply_decisions.py` | Validates worker decisions, moves/renames files, updates `library.json` |
@@ -199,15 +199,16 @@ Design backups live in `tools/backups/` if you ever want to roll the look back.
 
 ## What's new
 
-- **v1.3.5** - New **Redescribe library** button: re-analyzes clips already in your library and refreshes their descriptions, slugs and posters in place (with a `library.json` backup first) — files, categories, favorites and playlists don't move. Includes everything from the v1.3.3/v1.3.4 betas.
+- **v1.3.6** (beta) - Dense sorter frames for every clip length: the dense + audio-peak extra frames previously reserved for clips over 30s (with scaled spacing on short clips) now apply below 30s too, testing whether long-clip description quality carries over to short clips. Includes everything from the v1.3.3–v1.3.5 betas.
+- **v1.3.5** (beta) - New **Redescribe library** button: re-analyzes clips already in your library and refreshes their descriptions, slugs and posters in place (with a `library.json` backup first) — files, categories, favorites and playlists don't move. Includes everything from the v1.3.3/v1.3.4 betas.
 - **v1.3.4** (beta) - Hotfix: sending a clip to review (or restoring/purging from the lightbox) no longer fails with a Windows file-in-use error when the clip was just playing — the player is released first and file moves retry briefly on transient locks, with a plain-language message if still locked.
 - **v1.3.3** (beta) - Security hardening batch from the baseline audit: state-changing requests now require the page's session token (websites can't press buttons), playlist-name XSS closed, library writes are atomic, release zips are staged from tracked files only, and the update pill no longer lingers after installing. Hardening throughout: contained file paths, capped request bodies and zip extraction, own-profile tool lookup, formula-safe CSV export, least-privilege CI token.
 - **v1.3.2** - Launch guard: starting a different Clip Vault version while one is already running now shows a clear warning instead of silently serving the stale version; the update pill can expand a short What's new summary in place. CI gains synthetic-media tests for the frame/audio extraction pipeline.
-- **v1.3.1** (beta) - Sorter accuracy polish: silent audio tracks no longer produce junk audio-peak frames (loudness gate - finite peaks only, silent-track floor, peaks must stand above the clip's median level). Clips 15-30s now also get up to 2 gated audio-peak frames; over 30s unchanged.
 
 <details>
 <summary><b>Older releases</b></summary>
 
+- **v1.3.1** (beta) - Sorter accuracy polish: silent audio tracks no longer produce junk audio-peak frames (loudness gate - finite peaks only, silent-track floor, peaks must stand above the clip's median level). Clips 15-30s now also get up to 2 gated audio-peak frames; over 30s unchanged.
 - **v1.3.0** (beta) - Sorter accuracy beta: clips over 30s get dense + audio-peak frames and higher-resolution frame extraction, descriptions can run a little longer on long clips, and a word-count guardrail keeps description style consistent.
 - **v1.2.10** - Day subheadings inside game categories are easier to read (brighter pill styling instead of dim grey text).
 - **v1.2.9** - Game categories are now grouped by recording day (newest first, with day subheadings); Review/Favorites stay flat. Fixed a race where deleting clips quickly could show a network error while the server still applied the action.

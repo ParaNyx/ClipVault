@@ -8,7 +8,7 @@ LIBRARY = Path(os.environ.get("CLIPVAULT_LIBRARY") or (_sibling if _sibling.is_d
 ROOT = LIBRARY  # media library root (legacy alias used for clip paths)
 TOOLS = PROJECT/"tools"
 
-VERSION = "1.3.5"
+VERSION = "1.3.6"
 
 
 def parse_version(text):
@@ -45,17 +45,19 @@ def description_ok(desc):
     words = (desc or "").split()
     return len(desc or "") >= 20 and len(words) <= 35
 
-def pick_audio_peaks(levels_by_ts, duration, limit=3, avoid=()):
+def pick_audio_peaks(levels_by_ts, duration, limit=3, avoid=(), avoid_radius=3.0, min_separation=5.0):
     """Select standout audio moments from (timestamp, peak dB) pairs.
 
     Silent tracks (no finite levels, or a maximum below -60 dB) yield
     no peaks -- clips recorded without usable audio would otherwise
     get arbitrary 'loudest' frames. A peak must also stand at least
     8 dB above the clip's median level so constant hum/music does not
-    produce frames. Returns up to `limit` timestamps, at least 5s
-    apart, sorted ascending. Timestamps in `avoid` (existing frame
-    times) are skipped during selection so slots are not wasted on
-    peaks a base/dense frame already covers.
+    produce frames. Returns up to `limit` timestamps, at least
+    `min_separation` seconds apart, sorted ascending. Timestamps in
+    `avoid` (existing frame times) are skipped during selection when
+    within `avoid_radius` seconds, so slots are not wasted on peaks a
+    base/dense frame already covers. Short clips pass smaller radii /
+    separations so the fixed windows do not swallow every moment.
     """
     vals = [(t, v) for t, v in (levels_by_ts or [])
             if v is not None and v > -900 and 0 < t < duration]
@@ -70,9 +72,9 @@ def pick_audio_peaks(levels_by_ts, duration, limit=3, avoid=()):
     for t, v in vals:
         if v < floor:
             continue
-        if any(abs(t - a) < 3 for a in avoid):
+        if any(abs(t - a) < avoid_radius for a in avoid):
             continue
-        if all(abs(t - p) >= 5 for p in picked):
+        if all(abs(t - p) >= min_separation for p in picked):
             picked.append(t)
         if len(picked) >= limit:
             break

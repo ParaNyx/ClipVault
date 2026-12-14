@@ -32,12 +32,13 @@ def duration(p):
                        capture_output=True, text=True, timeout=30)
     return float(json.loads(r.stdout)["format"]["duration"])
 
-def audio_peak_timestamps(path, duration, limit=3, avoid=()):
+def audio_peak_timestamps(path, duration, limit=3, avoid=(), avoid_radius=3.0, min_separation=5.0):
     """Loudest separated audio moments (gunfire/impacts/crashes/shouting).
 
     Audio-only decode is cheap (~0.6s for a 1-minute clip) compared with
     video scene-detection. Returns up to `limit` timestamps (seconds),
-    at least 5s apart, loudest first. Empty list when no audio/errors.
+    separated by `min_separation`, loudest first, skipping moments
+    within `avoid_radius` of existing frames. Empty when no audio/errors.
     """
     try:
         r = subprocess.run([FFMPEG, "-hide_banner", "-i", str(path), "-vn",
@@ -55,7 +56,8 @@ def audio_peak_timestamps(path, duration, limit=3, avoid=()):
         m = re.search(r"Peak_level=(-?[0-9.]+|-inf)", line)
         if m and cur is not None:
             vals.append((cur, -999.0 if m.group(1) == "-inf" else float(m.group(1))))
-    return pick_audio_peaks(vals, duration, limit=limit, avoid=avoid)
+    return pick_audio_peaks(vals, duration, limit=limit, avoid=avoid,
+                             avoid_radius=avoid_radius, min_separation=min_separation)
 
 def main():
     ap = argparse.ArgumentParser()
@@ -115,31 +117,29 @@ def main():
         dur = m["duration"]
         stamps = [(f"{pct:02d}", max(1.0, min(dur-1.0, dur*pct/100.0))) for pct in PCTS]
         extra = []
-        if dur > 30:
-            # Dense pass for longer clips: more fixed percentages plus
-            # audio-peak moments, as extra individual frames for the
-            # worker to open (base sheets still use the original four).
-            for pct in (20, 50, 65, 80, 95):
-                lab = f"{pct:02d}"
-                stamps.append((lab, max(1.0, min(dur-1.0, dur*pct/100.0))))
-                extra.append(lab)
-            peak_limit = 3
-        elif dur >= 15:
-            # Mid-length clips: audio-peak moments only (no dense fixed
-            # percentages). Base frames are ~4-8s apart here, so a brief
-            # loud event between them is the main miss risk. Silent or
-            # flat tracks yield no peaks (see pick_audio_peaks).
-            peak_limit = 2
-        else:
-            peak_limit = 0
-        if peak_limit:
-            for ts in audio_peak_timestamps(m["path"], dur, limit=peak_limit,
-                                            avoid=[t0 for _lab, t0 in stamps]):
-                if any(abs(ts-t0) < 3 for _lab, t0 in stamps):
-                    continue
-                lab = f"a{int(round(ts)):03d}"
-                stamps.append((lab, ts))
-                extra.append(lab)
+        # Dense pass on every clip length: extra fixed percentages plus
+        # audio-peak moments, as individual frames for the worker to open
+        # (base sheets still use the original four). Spacing windows scale
+        # down on short clips so dedup does not swallow every extra frame;
+        # long clips keep the proven 3s avoid radius / 5s separation.
+        avoid_radius = min(3.0, max(0.75, dur * 0.06))
+        min_separation = min(5.0, max(2.0, dur * 0.25))
+        for pct in (20, 50, 65, 80, 95):
+            ts = max(1.0, min(dur-1.0, dur*pct/100.0)) if dur > 1 else dur*pct/100.0
+            if any(abs(ts-t0) < avoid_radius for _lab, t0 in stamps):
+                continue
+            lab = f"{pct:02d}"
+            stamps.append((lab, ts))
+            extra.append(lab)
+        for ts in audio_peak_timestamps(m["path"], dur, limit=3,
+                                        avoid=[t0 for _lab, t0 in stamps],
+                                        avoid_radius=avoid_radius,
+                                        min_separation=min_separation):
+            if any(abs(ts-t0) < avoid_radius for _lab, t0 in stamps):
+                continue
+            lab = f"a{int(round(ts)):03d}"
+            stamps.append((lab, ts))
+            extra.append(lab)
         m["extra_frames"] = extra
         jobs.extend((m, lab, ts) for lab, ts in stamps)
     fails = 0
