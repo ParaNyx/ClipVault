@@ -36,6 +36,10 @@ import share as share_mod  # noqa: E402
 INBOX = LIBRARY/"_inbox"
 SORT_PROMPT = (f"Process new clips in {INBOX} by following "
                f"{TOOLS/'WORKER.md'} exactly. Report a short summary when done.")
+REDESCRIBE_PROMPT_TEMPLATE = (
+    "Redescribe existing clips in library {library} in place (descriptions only, no file moves) "
+    "by following tools/WORKER.md 'Redescribe mode' exactly. "
+    "Workdir: {workdir}. Report a short summary when done.")
 
 def inbox_status():
     INBOX.mkdir(parents=True, exist_ok=True)
@@ -360,6 +364,54 @@ def start_sort_job():
         return {"ok": True, "started": True, "job_id": jid,
                 "message": f"Sorting {len(st['ready'])} clip(s) with {sorter_model or 'your OpenCode default'} — the worker is looking at their frames…"}
 
+def redescribe_eligible_count():
+    try:
+        lib = json.loads((PROJECT / "library.json").read_text(encoding="utf-8"))
+    except Exception:
+        return 0
+    return sum(1 for c in lib.get("clips", []) if c.get("status") in ("sorted", "review"))
+
+
+def start_redescribe_job():
+    """Spawn the OpenCode worker in redescribe mode (descriptions only)."""
+    count = redescribe_eligible_count()
+    if not count:
+        return {"ok": True, "started": False, "message": "No sorted/review clips in the library to redescribe."}
+    with LOCK:
+        for job in JOBS.values():
+            if job["status"] == "running":
+                return {"ok": True, "started": False, "running": True, "job_id": job["id"],
+                        "message": "A job is already running — showing its progress."}
+        exe = find_opencode_cli()
+        if not exe:
+            return {"ok": False, "started": False,
+                    "message": "opencode CLI not found - install the free OpenCode desktop app from opencode.ai, then restart Clip Vault."}
+        JOB_SEQ[0] += 1
+        jid = f"rjob{JOB_SEQ[0]}-{datetime.now():%H%M%S}"
+        runs = TOOLS / "runs"; runs.mkdir(parents=True, exist_ok=True)
+        log_path = runs / f"website-redescribe-{jid}.log"
+        sorter_model, sorter_source = resolve_sorter_model(exe)
+        logf = open(log_path, "ab")
+        logf.write(f"redescribe model: {sorter_model or 'your OpenCode default'} ({sorter_source})\n".encode("utf-8"))
+        logf.flush()
+        workdir = Path.home() / "AppData" / "Local" / "Temp" / "opencode-clip-redescribe" / jid
+        workdir.mkdir(parents=True, exist_ok=True)
+        prompt = REDESCRIBE_PROMPT_TEMPLATE.format(library=LIBRARY, workdir=workdir)
+        cmd = [exe, "run"]
+        if sorter_model:
+            cmd += ["--model", sorter_model]
+        cmd += ["--auto", "--archived", "--title", "Clip Redescribe Worker", prompt]
+        proc = subprocess.Popen(
+            cmd,
+            cwd=str(ROOT), stdin=subprocess.DEVNULL, stdout=logf, stderr=subprocess.STDOUT)
+        logf.close()
+        JOBS[jid] = {"id": jid, "proc": proc, "log_path": str(log_path), "model": sorter_model, "model_source": sorter_source,
+                     "started_at": datetime.now().isoformat(timespec="seconds"),
+                     "status": "running", "exit_code": None}
+        return {"ok": True, "started": True, "job_id": jid,
+                "message": f"Redescribing {count} clip(s) with {sorter_model or 'your OpenCode default'} — descriptions update in place, files don't move…"}
+
+
 def sort_status(jid):
     with LOCK:
         job = JOBS.get(jid or "")
@@ -595,6 +647,16 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 self._read_body()
                 result = start_sort_job()
+                self._send_json(200 if result.get("ok") else 500, result)
+            except ValueError as e:
+                self._send_json(400, {"ok": False, "error": str(e)})
+            except Exception as e:
+                self._send_json(500, {"ok": False, "error": f"unexpected: {e}"})
+            return
+        if parsed.path == "/api/redescribe":
+            try:
+                self._read_body()
+                result = start_redescribe_job()
                 self._send_json(200 if result.get("ok") else 500, result)
             except ValueError as e:
                 self._send_json(400, {"ok": False, "error": str(e)})

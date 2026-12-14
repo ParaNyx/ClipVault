@@ -40,6 +40,18 @@ For clips longer than 30 seconds this dense pass is mandatory, not optional: als
 
 Batch consistency matters: clips from the same recording session (same HUD, art style, overlays and overall look) are almost certainly the same game. If some clips in the batch are confidently identified, apply that same game at medium confidence to visually consistent ambiguous siblings instead of Unknown-ing them one by one — the human can fix a wrong category in Review far more easily than a pile of Unknowns. Only split a visually consistent group if frames genuinely conflict.
 
+## Redescribe mode (existing library clips, descriptions only)
+
+Only when the prompt says "Redescribe existing clips … in place". This mode never moves, renames or deletes files, and never changes a clip's game or status. Steps:
+
+1. Run `python tools/redescribe.py prepare --workdir "<workdir from the prompt>"`. It links the library clips into the workdir, writes `manifest.json` (library id ↔ linked filename ↔ old slug/description), extracts frames, and prints `REDESCRIBE_READY`.
+2. Read every `sheet_*.jpg` in the workdir exactly as in normal sorting, including the mandatory dense/audio-peak extra frames for longer clips. Each clip's library id is the numeric prefix of its linked filename in `manifest.json` (also in `meta.json` paths).
+3. Write `<workdir>/redescribe-decisions.json` — and nothing else by hand:
+   `{"decisions": [{"id": <library id>, "slug": "...", "description": "...", "poster_pct": 35, "confidence": "high|medium|low", "reason": "brief evidence"}]}`
+   Omit clips you cannot describe confidently (they keep their old text). Sweeping improvements are the point: describe the arc (beginning → key event → outcome), not just the setting.
+4. Run `python tools/redescribe.py apply --workdir "<workdir>"`. It backs up `library.json`, validates every entry (invalid/low-confidence keeps the old description), updates slug/description/poster in place, and prints a per-clip old → new report.
+5. Report a short summary: how many updated, how many kept, how many skipped. Never edit `library.json` yourself, and never run `apply_decisions.py` in this mode.
+
 Games in this library (use these exact names):
 - `DayZ` — including modded servers ("LEGACY" spawn screen, red skies,
   status icons bottom-right). Identify by DayZ HUD/terrain/menus. Key cues: compass strip along the top-center, the status-icon cross bottom-right (health/blood/hunger/thirst/temperature), inventory/backpack UI, "DayZ" menu/loading text, Cyrillic UI text on RU servers. Night/dark frames alone are not Unknown if any frame shows these cues.
