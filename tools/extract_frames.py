@@ -13,7 +13,7 @@ from datetime import datetime
 from concurrent.futures import ThreadPoolExecutor
 from PIL import Image, ImageDraw, ImageFont
 
-from clip_common import LIBRARY as ROOT
+from clip_common import LIBRARY as ROOT, pick_audio_peaks
 EXTS = {".mkv", ".mp4", ".mov", ".avi", ".webm", ".m4v", ".ts", ".mts"}
 PCTS = [8, 35, 60, 87]
 
@@ -32,7 +32,7 @@ def duration(p):
                        capture_output=True, text=True, timeout=30)
     return float(json.loads(r.stdout)["format"]["duration"])
 
-def audio_peak_timestamps(path, duration, limit=3):
+def audio_peak_timestamps(path, duration, limit=3, avoid=()):
     """Loudest separated audio moments (gunfire/impacts/crashes/shouting).
 
     Audio-only decode is cheap (~0.6s for a 1-minute clip) compared with
@@ -55,14 +55,7 @@ def audio_peak_timestamps(path, duration, limit=3):
         m = re.search(r"Peak_level=(-?[0-9.]+|-inf)", line)
         if m and cur is not None:
             vals.append((cur, -999.0 if m.group(1) == "-inf" else float(m.group(1))))
-    vals.sort(key=lambda kv: kv[1], reverse=True)
-    picked = []
-    for t, _v in vals:
-        if 0 < t < duration and all(abs(t - p) >= 5 for p in picked):
-            picked.append(t)
-        if len(picked) >= limit:
-            break
-    return sorted(picked)
+    return pick_audio_peaks(vals, duration, limit=limit, avoid=avoid)
 
 def main():
     ap = argparse.ArgumentParser()
@@ -130,7 +123,18 @@ def main():
                 lab = f"{pct:02d}"
                 stamps.append((lab, max(1.0, min(dur-1.0, dur*pct/100.0))))
                 extra.append(lab)
-            for ts in audio_peak_timestamps(m["path"], dur):
+            peak_limit = 3
+        elif dur >= 15:
+            # Mid-length clips: audio-peak moments only (no dense fixed
+            # percentages). Base frames are ~4-8s apart here, so a brief
+            # loud event between them is the main miss risk. Silent or
+            # flat tracks yield no peaks (see pick_audio_peaks).
+            peak_limit = 2
+        else:
+            peak_limit = 0
+        if peak_limit:
+            for ts in audio_peak_timestamps(m["path"], dur, limit=peak_limit,
+                                            avoid=[t0 for _lab, t0 in stamps]):
                 if any(abs(ts-t0) < 3 for _lab, t0 in stamps):
                     continue
                 lab = f"a{int(round(ts)):03d}"

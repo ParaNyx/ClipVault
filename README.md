@@ -82,7 +82,7 @@ recorder → CLIPS\_inbox
              │
              ▼  you click "Sort inbox"
   extract_frames.py        local Python + ffmpeg: probes each clip and
-             │             extracts 4 frames + a contact sheet per clip
+             │             extracts 4 frames per clip (+ audio-peak extras 15s+, dense extras over 30s) + a contact sheet
              ▼
   OpenCode worker          a vision model looks at the contact sheets and
              │             writes one decision per clip: game, slug
@@ -182,7 +182,7 @@ _Maintainers:_ bump `VERSION` in `tools/clip_common.py` in the same PR as the ch
 | Piece | What it does |
 |---|---|
 | `tools/serve_index.py` | Local server: website, sort trigger, review/share/update APIs |
-| `tools/extract_frames.py` | Grabs 4 frames + metadata from inbox clips |
+| `tools/extract_frames.py` | Grabs frames (4 base; audio-peak extras 15s+, dense extras over 30s) + metadata from inbox clips |
 | `tools/WORKER.md` | Standing instructions for the sorting worker |
 | `tools/apply_decisions.py` | Validates worker decisions, moves/renames files, updates `library.json` |
 | `tools/apply_review.py` | Website actions: review approvals, trash/restore/purge, favorites, playlists, colors, ordering |
@@ -198,19 +198,20 @@ Design backups live in `tools/backups/` if you ever want to roll the look back.
 
 ## What's new
 
+- **v1.3.1** (beta) - Sorter accuracy polish: silent audio tracks no longer produce junk audio-peak frames (loudness gate - finite peaks only, silent-track floor, peaks must stand above the clip's median level). Clips 15-30s now also get up to 2 gated audio-peak frames; over 30s unchanged.
 - **v1.3.0** (beta) - Sorter accuracy beta: clips over 30s get dense + audio-peak frames and higher-resolution frame extraction, descriptions can run a little longer on long clips, and a word-count guardrail keeps description style consistent.
 - **v1.2.10** - Day subheadings inside game categories are easier to read (brighter pill styling instead of dim grey text).
 - **v1.2.9** - Game categories are now grouped by recording day (newest first, with day subheadings); Review/Favorites stay flat. Fixed a race where deleting clips quickly could show a network error while the server still applied the action.
 - **v1.2.8** - Fixed the website not refreshing after sorting finishes (no-cache headers + cache-busting reload, so the newly sorted library actually appears), and tuned sorter recognition/description instructions (full-size frame checks for HUD cues).
+
+<details>
+<summary><b>Older releases</b></summary>
+
 - **v1.2.7** - Fixed Python detection on fresh installs: the installer refreshes PATH after installing Python and falls back to standard install locations / the `py` launcher (the desktop launcher does the same), so a just-installed Python is no longer missed. Thanks Alite for testing the fresh install and bringing this to our attention.
 - **v1.2.6** - Clean-baseline test release: version bump only, no functional changes from v1.2.5.
 - **v1.2.5** - OpenCode setup notes now mention you may need to sign in (free console account) or connect a model provider before free sorter models become available.
 - **v1.2.4** - Automatic sorting auto-selects a vision-capable model from your OpenCode catalog (text-only defaults such as Big Pickle are skipped); the installer installs the OpenCode CLI via winget when missing and checks sorter-model availability.
 - **v1.2.3** - Sidebar footer polish: the "Made by ParaNyx" credit and version line now blend in as plain footer text instead of a separate gradient box; generated page rebuilds after updates so UI changes show up immediately.
-
-<details>
-<summary><b>Older releases</b></summary>
-
 - **v1.2.2** - Credit and version pinned to the bottom of the sidebar; fixed the generated page going stale across in-app updates.
 - **v1.2.0** - Update checker: checks GitHub at startup (daily) and via the sidebar **Check for updates** button, with one-click **Install update** — downloads the release zip, verifies its SHA-256, backs up, swaps (excluding your `library.json`), restarts, and rolls back automatically if the new version fails its health check.
 - **v1.1.5** — New **☁ Uploaded** category collecting every clip you've shared, with the link on the card and in the lightbox. Sharing is now Catbox-only: one host, no accounts or keys, plays instantly, still with live progress.
