@@ -198,7 +198,7 @@ Design backups live in `tools/backups/` if you ever want to roll the look back.
 
 ## What's new
 
-- **v1.3.2** (beta) - Launch guard: starting a different Clip Vault version while one is already running now shows a clear warning instead of silently serving the stale version; the update pill can expand a short What's new summary in place. CI gains synthetic-media tests for the frame/audio extraction pipeline.
+- **v1.3.2** - Launch guard: starting a different Clip Vault version while one is already running now shows a clear warning instead of silently serving the stale version; the update pill can expand a short What's new summary in place. CI gains synthetic-media tests for the frame/audio extraction pipeline.
 - **v1.3.1** (beta) - Sorter accuracy polish: silent audio tracks no longer produce junk audio-peak frames (loudness gate - finite peaks only, silent-track floor, peaks must stand above the clip's median level). Clips 15-30s now also get up to 2 gated audio-peak frames; over 30s unchanged.
 - **v1.3.0** (beta) - Sorter accuracy beta: clips over 30s get dense + audio-peak frames and higher-resolution frame extraction, descriptions can run a little longer on long clips, and a word-count guardrail keeps description style consistent.
 - **v1.2.10** - Day subheadings inside game categories are easier to read (brighter pill styling instead of dim grey text).
