@@ -1,5 +1,5 @@
 """Shared routing helpers for the clip-library tools."""
-import os, re, shutil
+import os, re, shutil, statistics
 from pathlib import Path
 
 PROJECT = Path(__file__).resolve().parent.parent  # repo root (e.g. <repo>)
@@ -8,7 +8,7 @@ LIBRARY = Path(os.environ.get("CLIPVAULT_LIBRARY") or (_sibling if _sibling.is_d
 ROOT = LIBRARY  # media library root (legacy alias used for clip paths)
 TOOLS = PROJECT/"tools"
 
-VERSION = "1.3.0"
+VERSION = "1.3.1"
 
 
 def parse_version(text):
@@ -44,6 +44,39 @@ def description_ok(desc):
     """Sorted-clip descriptions must be substantive but not rambling."""
     words = (desc or "").split()
     return len(desc or "") >= 20 and len(words) <= 35
+
+def pick_audio_peaks(levels_by_ts, duration, limit=3, avoid=()):
+    """Select standout audio moments from (timestamp, peak dB) pairs.
+
+    Silent tracks (no finite levels, or a maximum below -60 dB) yield
+    no peaks -- clips recorded without usable audio would otherwise
+    get arbitrary 'loudest' frames. A peak must also stand at least
+    8 dB above the clip's median level so constant hum/music does not
+    produce frames. Returns up to `limit` timestamps, at least 5s
+    apart, sorted ascending. Timestamps in `avoid` (existing frame
+    times) are skipped during selection so slots are not wasted on
+    peaks a base/dense frame already covers.
+    """
+    vals = [(t, v) for t, v in (levels_by_ts or [])
+            if v is not None and v > -900 and 0 < t < duration]
+    if not vals:
+        return []
+    levels = [v for _t, v in vals]
+    if max(levels) < -60:
+        return []
+    floor = statistics.median(levels) + 8
+    vals.sort(key=lambda kv: kv[1], reverse=True)
+    picked = []
+    for t, v in vals:
+        if v < floor:
+            continue
+        if any(abs(t - a) < 3 for a in avoid):
+            continue
+        if all(abs(t - p) >= 5 for p in picked):
+            picked.append(t)
+        if len(picked) >= limit:
+            break
+    return sorted(picked)
 
 
 def parse_sha256sums(text):
