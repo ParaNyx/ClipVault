@@ -12,7 +12,7 @@
 
 <p align="center"><strong>Drop clips in the inbox. The vault sorts them, names them, and writes what actually happens in them — then gets out of your way.</strong></p>
 
-<p align="center">Clip Vault keeps your recordings organized by game and date, and gives you a fast local website to browse, play, favorite, playlist and clean them up. Tung Tung approved. 🪵</p>
+<p align="center">Clip Vault keeps your recordings organized by game and date, and gives you a fast local website to browse, play, favorite, playlist and clean them up.</p>
 
 ---
 
@@ -199,15 +199,16 @@ Design backups live in `tools/backups/` if you ever want to roll the look back.
 
 ## What's new
 
+- **v1.4.0** - Web UI redesign: centered vault-door background, new vault-wheel badge logo (steel + amber), Sora/Manrope type, transparent top bar with scrolled tint; brand assets re-exported (banner, social preview, logo/favicon, screenshots, demo GIF). Includes the 1.3.6 dense-for-every-length sorter, the 1.3.7 description nudge, and diff-audit hardening (Host validation, restore containment, manifest-direct redescribe, redirect allowlist).
 - **v1.3.9** (beta) - Web UI redesign: calmer vault-door background (centered, static), new vault-wheel badge logo in steel + amber, Sora/Manrope type, transparent top bar with scrolled tint, and no sidebar guide text. Brand assets (banner, social preview, logo, favicon, screenshots, demo GIF) re-exported to match. No workflow changes. Includes everything from the v1.3.6/v1.3.7 betas.
 - **v1.3.8** (beta) - Web UI cleanup from the ui-deslop audit: emoji icons replaced with text labels, ambient background/title animation and per-card blur removed (static brand look kept), custom cursor and Nyan Cat removed, dead CSS deleted, footer shortened, wrong log path in failure toasts fixed. No workflow changes. Includes everything from the v1.3.6/v1.3.7 betas.
 - **v1.3.7** (beta) - Longer descriptions on long clips: the sorter prompt now nudges clips over ~30s toward 25-32 words in two sentences (staying under the 35-word guardrail), spending the extra words on distinctive details instead of one compressed comma-joined sentence. Prompt-only change; includes everything from the v1.3.6 beta.
 - **v1.3.6** (beta) - Dense sorter frames for every clip length: the dense + audio-peak extra frames previously reserved for clips over 30s (with scaled spacing on short clips) now apply below 30s too, testing whether long-clip description quality carries over to short clips. Includes everything from the v1.3.3–v1.3.5 betas.
-- **v1.3.5** (beta) - New **Redescribe library** button: re-analyzes clips already in your library and refreshes their descriptions, slugs and posters in place (with a `library.json` backup first) — files, categories, favorites and playlists don't move. Includes everything from the v1.3.3/v1.3.4 betas.
 
 <details>
 <summary><b>Older releases</b></summary>
 
+- **v1.3.5** (beta) - New **Redescribe library** button: re-analyzes clips already in your library and refreshes their descriptions, slugs and posters in place (with a `library.json` backup first) — files, categories, favorites and playlists don't move. Includes everything from the v1.3.3/v1.3.4 betas.
 - **v1.3.4** (beta) - Hotfix: sending a clip to review (or restoring/purging from the lightbox) no longer fails with a Windows file-in-use error when the clip was just playing — the player is released first and file moves retry briefly on transient locks, with a plain-language message if still locked.
 - **v1.3.3** (beta) - Security hardening batch from the baseline audit: state-changing requests now require the page's session token (websites can't press buttons), playlist-name XSS closed, library writes are atomic, release zips are staged from tracked files only, and the update pill no longer lingers after installing. Hardening throughout: contained file paths, capped request bodies and zip extraction, own-profile tool lookup, formula-safe CSV export, least-privilege CI token.
 - **v1.3.2** - Launch guard: starting a different Clip Vault version while one is already running now shows a clear warning instead of silently serving the stale version; the update pill can expand a short What's new summary in place. CI gains synthetic-media tests for the frame/audio extraction pipeline.
