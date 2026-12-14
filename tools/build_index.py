@@ -299,7 +299,7 @@ def main():
 
     sections_html = []
     for g in present:
-        gc = sorted([c for c in clips if c["_section"]==g], key=lambda c: c["_epoch"])
+        gc = sorted([c for c in clips if c["_section"]==g], key=lambda c: c["_epoch"], reverse=(g not in ("Review", "Trash")))
         nc = sum(1 for c in gc if c.get("_new"))
         new_span = f'<span class="newcount">• {nc} NEW</span>' if nc else ""
         if g == "Review" and not gc:
@@ -312,7 +312,31 @@ def main():
                    '<span class="trash-note">Trashed clips auto-delete permanently after 30 days.</span></div>')
             inner = bar + '<div class="grid">' + "".join(card_html(c) for c in gc) + "</div>"
         else:
-            inner = '<div class="grid">' + "".join(card_html(c) for c in gc) + "</div>"
+            if g == "Review":
+                inner = '<div class="grid">' + "".join(card_html(c) for c in gc) + "</div>"
+            else:
+                day_counts = {}
+                for c in gc:
+                    dk = (c.get("date") or "")[:10]
+                    day_counts[dk] = day_counts.get(dk, 0) + 1
+                parts = []
+                cur_day = None
+                for c in gc:
+                    day = (c.get("date") or "")[:10]
+                    if day != cur_day:
+                        if cur_day is not None:
+                            parts.append("</div>")
+                        try:
+                            dt = datetime.strptime(day, "%Y-%m-%d")
+                            label = dt.strftime("%A, %b ") + str(dt.day) + dt.strftime(", %Y")
+                        except Exception:
+                            label = day
+                        parts.append(f'<h3 class="day-head" data-day="{html.escape(day, quote=True)}">{html.escape(label)} · {day_counts.get(day, 0)} clips</h3><div class="grid" data-day="{html.escape(day, quote=True)}">')
+                        cur_day = day
+                    parts.append(card_html(c))
+                if cur_day is not None:
+                    parts.append("</div>")
+                inner = "".join(parts)
         sections_html.append(
             f'<section data-section="{html.escape(g, quote=True)}"><h2><span class="dot" style="background:{section_color(g)}"></span>'
             f'{html.escape(g)} <small>{len(gc)} clips</small>{new_span}</h2>{inner}</section>'
@@ -405,6 +429,7 @@ h2{display:flex;align-items:center;gap:10px;font-family:'Space Grotesk','Inter',
 h2 .dot{width:12px;height:12px;border-radius:50%;box-shadow:0 0 12px currentColor;display:inline-block}
 h2 small{color:var(--dim);font-family:'Inter',sans-serif;font-size:13px;letter-spacing:0}
 .empty-note{color:var(--dim);border:1px dashed #3a4152;border-radius:14px;padding:16px 18px;margin-top:16px}
+.day-head{margin:22px 2px 10px;font:600 12.5px 'Inter',sans-serif;letter-spacing:.06em;text-transform:uppercase;color:var(--dim)}
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(315px,1fr));gap:18px;margin-top:16px}
 .card{background:linear-gradient(180deg,rgba(255,255,255,.055),rgba(255,255,255,.018));backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);border:1px solid var(--line);border-radius:14px;overflow:hidden;cursor:pointer;box-shadow:0 10px 30px -18px rgba(0,0,0,.7);
  opacity:0;transform:translateY(14px);transition:opacity .45s ease,transform .45s ease,box-shadow .2s,border-color .2s}
@@ -642,8 +667,8 @@ input,textarea,select{cursor:auto}
 <button id="sidebarToggle" class="icon-btn" type="button" title="Toggle sidebar">☰</button>
 <input id="search" type="search" placeholder="Search descriptions, filenames, dates…  ( / )">
 <select id="sort" title="Sort within each game">
-<option value="new">Newest first</option><option value="old">Oldest first</option>
-<option value="long">Longest first</option><option value="name">Name A–Z</option>
+<option value="grouped" selected>Grouped by day · newest first</option><option value="new">Flat · Newest first</option>
+<option value="old">Flat · Oldest first</option><option value="long">Longest first</option><option value="name">Name A–Z</option>
 </select>
 <span id="viscount"></span>
 </div>
@@ -672,7 +697,7 @@ __SECTIONS__
  </div>
 </div>
 <script>
-let game='All', q='';
+let game='All', q='', sortMode='grouped';
 const cards=[...document.querySelectorAll('.card')];
 const sections=[...document.querySelectorAll('section')];
 const viscount=document.getElementById('viscount');
@@ -729,6 +754,8 @@ function apply(){
     const vis=[...s.querySelectorAll('.card')].some(c=>c.style.display!=='none');
     s.style.display = vis ? '' : 'none';
   });
+  const groupedView = sortMode==='grouped' && !q && (game==='All' || !(game==='Favorites'||game==='Uploaded'||game==='Review'||game==='Trash'||game.startsWith('Playlist:')));
+  document.querySelectorAll('.day-head').forEach(h=>{ h.style.display = groupedView ? '' : 'none'; });
   viscount.textContent = 'Showing '+n+' of '+cards.length;
   document.getElementById('noresults').style.display = (n || placeholderShown) ? 'none' : 'block';
 }
@@ -740,20 +767,40 @@ document.querySelectorAll('.fbtn').forEach(b=>b.addEventListener('click',()=>{
 const searchEl=document.getElementById('search');
 searchEl.addEventListener('input',e=>{q=e.target.value.toLowerCase().trim(); apply();});
 document.getElementById('sort').addEventListener('change',e=>{
-  const mode=e.target.value;
+  const mode=e.target.value; sortMode=mode;
   sections.forEach(s=>{
-    const grid=s.querySelector('.grid');
-    if(!grid) return;
-    const items=[...grid.querySelectorAll('.card')];
-    const key=c=>{
-      if(mode==='new') return -(+c.dataset.epoch);
-      if(mode==='old') return +c.dataset.epoch;
-      if(mode==='long') return -(+c.dataset.duration);
-      return c.dataset.name;
-    };
-    items.sort((a,b)=>{ const ka=key(a),kb=key(b); return ka<kb?-1:ka>kb?1:0; });
-    items.forEach(it=>grid.appendChild(it));
+    const grids=[...s.querySelectorAll('.grid')];
+    if(!grids.length) return;
+    const allCards=grids.flatMap(g=>[...g.querySelectorAll('.card')]);
+    if(mode==='grouped'){
+      if(s.dataset.section==='Review' || s.dataset.section==='Trash') return;
+      grids.forEach(g=>{ g.style.display=''; });
+      const byDay=new Map();
+      allCards.forEach(c=>{
+        const d=new Date(+c.dataset.epoch*1000);
+        const k=d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');
+        if(!byDay.has(k)) byDay.set(k,[]);
+        byDay.get(k).push(c);
+      });
+      const gridByDay={};
+      grids.forEach(g=>{ if(g.dataset.day) gridByDay[g.dataset.day]=g; });
+      [...byDay.keys()].sort().reverse().forEach(day=>{
+        const grid=gridByDay[day]||grids[0];
+        byDay.get(day).sort((a,b)=>(+b.dataset.epoch)-(+a.dataset.epoch)).forEach(it=>grid.appendChild(it));
+      });
+    } else {
+      const key=c=>{
+        if(mode==='old') return +c.dataset.epoch;
+        if(mode==='long') return -(+c.dataset.duration);
+        if(mode==='name') return c.dataset.name;
+        return -(+c.dataset.epoch);
+      };
+      allCards.sort((a,b)=>{ const ka=key(a),kb=key(b); return ka<kb?-1:ka>kb?1:0; });
+      allCards.forEach(it=>grids[0].appendChild(it));
+      grids.forEach((g,idx)=>{ g.style.display = idx===0 ? '' : 'none'; });
+    }
   });
+  apply();
 });
 const io=new IntersectionObserver(es=>es.forEach(e=>{if(e.isIntersecting){e.target.classList.add('in'); io.unobserve(e.target);}}),{threshold:.05});
 cards.forEach(c=>io.observe(c));
@@ -810,11 +857,15 @@ function downloadDecisions(payload){
   document.body.appendChild(a); a.click(); a.remove();
   setTimeout(()=>URL.revokeObjectURL(a.href),4000);
 }
-async function submitReview(payload, btn, doneLabel){
+let actionBusy=false;
+async function submitReview(payload, btn, doneLabel, alreadyBusy){
+  if(actionBusy && !alreadyBusy) return;
+  actionBusy=true;
   const payloads=Array.isArray(payload)?payload:[payload];
   const isHttp = location.protocol.startsWith('http');
   if(!isHttp){
     downloadDecisions(payloads);
+    actionBusy=false;
     showToast('Saved review-decisions.json to your Downloads — apply it with: python <repo>\\\\tools\\\\apply_review.py --file %USERPROFILE%\\\\Downloads\\\\review-decisions.json');
     return;
   }
@@ -827,7 +878,7 @@ async function submitReview(payload, btn, doneLabel){
     showToast(doneLabel+' — reloading…');
     setTimeout(()=>reloadFresh(),400);
   }catch(err){
-    showToast('Could not apply: '+err.message, true);
+    actionBusy=false; showToast('Could not apply: '+err.message, true);
     if(btn){ btn.disabled=false; if(old!==null) btn.textContent=old; }
   }
 }
@@ -907,8 +958,10 @@ cards.forEach(card=>{
   const del=card.querySelector('.delbtn');
   if(del) del.addEventListener('click',e=>{
     e.stopPropagation();
+    if(actionBusy){ showToast('Please wait for the current action to finish…'); return; }
     if(!armConfirm(del,'Confirm?')) return;
-    animateToTrash(card, ()=>submitReview({action:'delete', id:+card.dataset.id}, del, 'Moved to trash'));
+    actionBusy=true;
+    animateToTrash(card, ()=>submitReview({action:'delete', id:+card.dataset.id}, del, 'Moved to trash', true));
   });
   const tpanel=card.querySelector('.trash-panel');
   if(!tpanel) return;
