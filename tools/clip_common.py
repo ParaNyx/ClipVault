@@ -8,7 +8,7 @@ LIBRARY = Path(os.environ.get("CLIPVAULT_LIBRARY") or (_sibling if _sibling.is_d
 ROOT = LIBRARY  # media library root (legacy alias used for clip paths)
 TOOLS = PROJECT/"tools"
 
-VERSION = "1.2.10"
+VERSION = "1.3.0"
 
 
 def parse_version(text):
@@ -38,6 +38,12 @@ def pick_release_asset(assets):
              if str(a.get("name", "")).lower().startswith("clipvault-")
              and str(a.get("name", "")).lower().endswith(".zip")]
     return cands[0] if cands else None
+
+
+def description_ok(desc):
+    """Sorted-clip descriptions must be substantive but not rambling."""
+    words = (desc or "").split()
+    return len(desc or "") >= 20 and len(words) <= 35
 
 
 def parse_sha256sums(text):

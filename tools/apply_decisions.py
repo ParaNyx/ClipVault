@@ -13,7 +13,7 @@ import argparse, json, re, shutil, subprocess, sys
 from pathlib import Path
 from datetime import datetime
 
-from clip_common import dest_for, unique_dest, move_file as move, SLUG_RE, GAMES, sanitize_text, write_last_sort, canonical_game, valid_game_name, PROJECT, LIBRARY
+from clip_common import dest_for, unique_dest, move_file as move, SLUG_RE, GAMES, sanitize_text, description_ok, write_last_sort, canonical_game, valid_game_name, PROJECT, LIBRARY
 ROOT = LIBRARY
 TOOLS = PROJECT/"tools"
 LIB = PROJECT/"library.json"
@@ -96,7 +96,7 @@ def main():
 
         dup_of = seen_fp.get(fp)
         slug_ok = bool(SLUG_RE.match(slug))
-        sort_ok = (conf in ("high", "medium") and game_ok and slug_ok and len(desc) >= 20
+        sort_ok = (conf in ("high", "medium") and game_ok and slug_ok and description_ok(desc)
                    and dup_of is None)
         ext = src.suffix.lower()
 

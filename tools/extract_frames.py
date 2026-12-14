@@ -7,7 +7,7 @@ Writes into the workdir: meta.json, per-clip frames cNNN_<pct>.jpg and
 contact sheets sheet_*.jpg (5 clips per sheet). Prints WORKDIR=<path> last.
 Files modified within --min-age-sec are skipped (still being written by OBS).
 """
-import argparse, json, shutil, subprocess, glob, sys, time
+import argparse, json, re, shutil, subprocess, glob, sys, time
 from pathlib import Path
 from datetime import datetime
 from concurrent.futures import ThreadPoolExecutor
@@ -31,6 +31,38 @@ def duration(p):
     r = subprocess.run([FFPROBE,"-v","error","-show_entries","format=duration","-of","json",str(p)],
                        capture_output=True, text=True, timeout=30)
     return float(json.loads(r.stdout)["format"]["duration"])
+
+def audio_peak_timestamps(path, duration, limit=3):
+    """Loudest separated audio moments (gunfire/impacts/crashes/shouting).
+
+    Audio-only decode is cheap (~0.6s for a 1-minute clip) compared with
+    video scene-detection. Returns up to `limit` timestamps (seconds),
+    at least 5s apart, loudest first. Empty list when no audio/errors.
+    """
+    try:
+        r = subprocess.run([FFMPEG, "-hide_banner", "-i", str(path), "-vn",
+                            "-af", "astats=metadata=1:reset=1,ametadata=print:key=lavfi.astats.Overall.Peak_level",
+                            "-f", "null", "-"], capture_output=True, timeout=120)
+    except Exception:
+        return []
+    text = (r.stdout or b"").decode("utf-8", errors="replace") + (r.stderr or b"").decode("utf-8", errors="replace")
+    vals = []
+    cur = None
+    for line in text.splitlines():
+        m = re.search(r"pts_time:([0-9.]+)", line)
+        if m:
+            cur = float(m.group(1))
+        m = re.search(r"Peak_level=(-?[0-9.]+|-inf)", line)
+        if m and cur is not None:
+            vals.append((cur, -999.0 if m.group(1) == "-inf" else float(m.group(1))))
+    vals.sort(key=lambda kv: kv[1], reverse=True)
+    picked = []
+    for t, _v in vals:
+        if 0 < t < duration and all(abs(t - p) >= 5 for p in picked):
+            picked.append(t)
+        if len(picked) >= limit:
+            break
+    return sorted(picked)
 
 def main():
     ap = argparse.ArgumentParser()
@@ -75,23 +107,44 @@ def main():
         })
 
     def frame(job):
-        m, pct = job
-        seek = max(1.0, min(m["duration"]-1.0, m["duration"]*pct/100.0))
-        out = work/f'{m["temp_id"]}_{pct:02d}.jpg'
+        m, label, ts = job
+        seek = max(0.5, min(max(m["duration"]-0.5, 0.5), ts))
+        out = work/f'{m["temp_id"]}_{label}.jpg'
         if out.exists() and out.stat().st_size > 1000:
             return True
         r = subprocess.run([FFMPEG,"-hide_banner","-loglevel","error","-ss",f"{seek:.2f}","-i",m["path"],
-                            "-frames:v","1","-vf","scale=640:-1","-q:v","4","-y",str(out)],
+                            "-frames:v","1","-vf","scale=960:-1","-q:v","4","-y",str(out)],
                            capture_output=True, text=True, timeout=120)
         return out.exists() and out.stat().st_size > 1000
 
-    jobs = [(m, pct) for m in meta for pct in PCTS]
+    jobs = []
+    for m in meta:
+        dur = m["duration"]
+        stamps = [(f"{pct:02d}", max(1.0, min(dur-1.0, dur*pct/100.0))) for pct in PCTS]
+        extra = []
+        if dur > 30:
+            # Dense pass for longer clips: more fixed percentages plus
+            # audio-peak moments, as extra individual frames for the
+            # worker to open (base sheets still use the original four).
+            for pct in (20, 50, 65, 80, 95):
+                lab = f"{pct:02d}"
+                stamps.append((lab, max(1.0, min(dur-1.0, dur*pct/100.0))))
+                extra.append(lab)
+            for ts in audio_peak_timestamps(m["path"], dur):
+                if any(abs(ts-t0) < 3 for _lab, t0 in stamps):
+                    continue
+                lab = f"a{int(round(ts)):03d}"
+                stamps.append((lab, ts))
+                extra.append(lab)
+        m["extra_frames"] = extra
+        jobs.extend((m, lab, ts) for lab, ts in stamps)
     fails = 0
     if jobs:
         with ThreadPoolExecutor(max_workers=4) as ex:
             for ok in ex.map(frame, jobs):
                 if not ok: fails += 1
     print(f"frames: {len(jobs)} jobs, fails={fails}")
+    print(f"extra dense/audio frames: {sum(len(m.get('extra_frames', [])) for m in meta)}")
 
     # contact sheets: 5 clips per sheet, 4 frames across
     try:
