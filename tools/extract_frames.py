@@ -20,7 +20,7 @@ PCTS = [8, 35, 60, 87]
 def find_tool(name):
     w = shutil.which(name)
     if w: return w
-    cands = sorted(glob.glob(rf"C:\Users\*\AppData\Local\CapCut\Apps\*\ {name}.exe".replace(" ", "")), reverse=True)
+    cands = sorted(glob.glob(str(Path.home() / "AppData/Local/CapCut/Apps" / "*" / f"{name}.exe")), reverse=True)
     if cands: return cands[0]
     raise SystemExit(f"{name} not found (PATH or CapCut Apps)")
 

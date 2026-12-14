@@ -19,7 +19,7 @@ from pathlib import Path
 from datetime import datetime
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from clip_common import LIBRARY, PROJECT  # noqa: E402
+from clip_common import LIBRARY, PROJECT, contained_path  # noqa: E402
 
 LIB = PROJECT/"library.json"
 CATBOX_LIMIT = 195 * 1024 * 1024  # Catbox's limit is 200 MB; keep a safety margin
@@ -28,7 +28,7 @@ def find_tool(name):
     w = shutil.which(name)
     if w: return w
     import glob
-    cands = sorted(glob.glob(rf"C:\Users\*\AppData\Local\CapCut\Apps\*\ {name}.exe".replace(" ", "")), reverse=True)
+    cands = sorted(glob.glob(str(Path.home() / "AppData/Local/CapCut/Apps" / "*" / f"{name}.exe")), reverse=True)
     if cands: return cands[0]
     raise RuntimeError(f"{name} not found (PATH or CapCut Apps)")
 
@@ -159,13 +159,26 @@ def upload_catbox(filepath, progress_cb=None):
                             [("reqtype", "fileupload"), ("userhash", "")], "fileToUpload",
                             progress_cb=progress_cb)
     link = out.splitlines()[-1].strip() if out else ""
-    if not link.startswith("http"):
+    if not is_catbox_url(link):
         raise RuntimeError(f"catbox upload failed: {out[:300]}")
     return link
+
+def is_catbox_url(url):
+    """True only for https URLs on catbox.moe or a subdomain of it."""
+    try:
+        from urllib.parse import urlparse
+        p = urlparse(str(url or ""))
+    except Exception:
+        return False
+    host = (p.hostname or "").lower()
+    return p.scheme == "https" and (host == "catbox.moe" or host.endswith(".catbox.moe"))
+
 
 def _confirm_serves(url, progress_cb=None):
     """Catbox serves files directly (no transcoding) — confirm the returned
     link actually answers before reporting Done."""
+    if not is_catbox_url(url):
+        return False
     for _ in range(6):
         try:
             req = urllib.request.Request(url, headers={"Range": "bytes=0-1023", "User-Agent": "ClipVault/1.0"})
@@ -237,7 +250,9 @@ def save_lib(lib):
     tmp.replace(LIB)
 
 def share_record(record, progress_cb=None, dry_run=False):
-    src = LIBRARY/record["rel_path"]
+    src = contained_path(LIBRARY, record.get("rel_path"))
+    if src is None:
+        raise ValueError(f"record path escapes library: {record.get('rel_path')!r}")
     if not src.is_file():
         raise FileNotFoundError(f"clip file missing: {src}")
     share = share_file(src, progress_cb=progress_cb, dry_run=dry_run)

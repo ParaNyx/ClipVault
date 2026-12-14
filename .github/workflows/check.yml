@@ -4,17 +4,22 @@ on:
   push:
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   compile:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - name: Install ffmpeg + Pillow (synthetic media tests)
         run: |
-          python -m pip install -q Pillow
+          python -m pip install -q -r requirements.txt
           command -v ffmpeg >/dev/null 2>&1 || (sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg)
       - name: Compile all Python tools
         run: python -m compileall -q tools

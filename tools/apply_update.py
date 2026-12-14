@@ -23,6 +23,9 @@ from pathlib import Path
 EXCLUDE_FILES = {"library.json", "index.html", "descriptions.csv"}
 EXCLUDE_TOP_DIRS = {"thumbs", ".git"}
 EXCLUDE_PREFIXES = [("tools", "runs")]
+MAX_ZIP_ENTRIES = 2000
+MAX_ZIP_FILE_BYTES = 250 * 1024 * 1024
+MAX_ZIP_TOTAL_BYTES = 500 * 1024 * 1024
 
 
 def log(msg):
@@ -30,14 +33,16 @@ def log(msg):
 
 
 def _is_excluded(rel):
-    parts = rel.parts
-    if len(parts) == 1 and parts[0] in EXCLUDE_FILES:
+    # Windows filesystems are case-insensitive: LIBRARY.JSON must be
+    # excluded just like library.json.
+    parts = tuple(p.lower() for p in rel.parts)
+    if len(parts) == 1 and parts[0] in {p.lower() for p in EXCLUDE_FILES}:
         return True
-    if parts and parts[0] in EXCLUDE_TOP_DIRS:
+    if parts and parts[0] in {p.lower() for p in EXCLUDE_TOP_DIRS}:
         return True
-    if rel.as_posix() == "tools/last-sort.json":
+    if "/".join(parts) == "tools/last-sort.json":
         return True
-    return any(parts[:len(p)] == p for p in EXCLUDE_PREFIXES)
+    return any(parts[:len(p)] == tuple(x.lower() for x in p) for p in EXCLUDE_PREFIXES)
 
 
 def safe_extract_zip(zip_path, dest):
@@ -46,7 +51,15 @@ def safe_extract_zip(zip_path, dest):
     dest.mkdir(parents=True, exist_ok=True)
     root = dest.resolve()
     with zipfile.ZipFile(zip_path) as zf:
-        for info in zf.infolist():
+        infos = zf.infolist()
+        if len(infos) > MAX_ZIP_ENTRIES:
+            raise ValueError(f"too many zip entries: {len(infos)}")
+        total = sum(i.file_size for i in infos if not i.is_dir())
+        if total > MAX_ZIP_TOTAL_BYTES:
+            raise ValueError(f"zip expands too large: {total} bytes")
+        for info in infos:
+            if not info.is_dir() and info.file_size > MAX_ZIP_FILE_BYTES:
+                raise ValueError(f"zip entry too large: {info.filename!r}")
             target = (dest / info.filename).resolve()
             if not target.is_relative_to(root):
                 raise ValueError(f"unsafe zip entry: {info.filename!r}")

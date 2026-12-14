@@ -11,6 +11,7 @@ GET /api/sort-status reports job progress from the run log.
 """
 import argparse, json, mimetypes, re, shutil, subprocess, sys, threading, time, webbrowser, glob
 import hashlib
+import secrets
 import os
 import urllib.error
 import urllib.request
@@ -27,7 +28,7 @@ VIDEO_EXTS = {".mkv", ".mp4", ".mov", ".avi", ".webm", ".m4v", ".ts", ".mts"}
 MIN_AGE_SEC = 10
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from clip_common import LIBRARY, VERSION, is_newer_version, parse_sha256sums, pick_release_asset, release_whats_new, safe_github_url  # noqa: E402
+from clip_common import LIBRARY, VERSION, contained_path, is_newer_version, parse_sha256sums, pick_release_asset, release_whats_new, safe_github_url  # noqa: E402
 import apply_update as update_mod  # noqa: E402
 import apply_review  # noqa: E402
 import share as share_mod  # noqa: E402
@@ -65,6 +66,25 @@ UPDATE_CACHE = {"at": 0.0, "data": None}
 UPDATE_CACHE_LOCK = threading.Lock()
 UPDATE_LOCK = threading.Lock()
 UPDATE_TTL_SEC = 24 * 3600
+SESSION_TOKEN = secrets.token_urlsafe(32)
+SENSITIVE_GET_PATHS = {"/api/sort-status", "/api/current-job", "/api/current-share", "/api/share-status"}
+MAX_POST_BODY = 1_000_000
+
+
+def session_token_ok(headers, token=None):
+    """True when the request carries this server launch's session token.
+
+    The token is embedded in the served page, which a cross-origin website
+    cannot read, and is sent back as an X-ClipVault-Token header. A local
+    process running as the owner can also fetch it -- this stops websites,
+    not same-user processes (same-user code already has full access).
+    """
+    try:
+        supplied = headers.get("X-ClipVault-Token", "") or ""
+    except AttributeError:
+        return False
+    expected = SESSION_TOKEN if token is None else token
+    return bool(expected and supplied and secrets.compare_digest(str(supplied), str(expected)))
 
 SORTER_MODEL_PREFERENCES = (
     # Ordered by sorter benchmark results on a fixed sandbox inbox
@@ -329,7 +349,7 @@ def start_sort_job():
         cmd = [exe, "run"]
         if sorter_model:
             cmd += ["--model", sorter_model]
-        cmd += ["--auto", "--title", "Clip Sorter Worker", SORT_PROMPT]
+        cmd += ["--auto", "--archived", "--title", "Clip Sorter Worker", SORT_PROMPT]
         proc = subprocess.Popen(
             cmd,
             cwd=str(ROOT), stdin=subprocess.DEVNULL, stdout=logf, stderr=subprocess.STDOUT)
@@ -437,12 +457,21 @@ class Handler(BaseHTTPRequestHandler):
         rel = unquote(url_path).lstrip("/")
         if rel in ("", "index.html"):
             rel = "index.html"
-        target = (ROOT/rel).resolve()
-        if not str(target).startswith(str(ROOT.resolve())):
-            return None
-        return target
+        return contained_path(ROOT, rel)
+
+    def _serve_index(self, path):
+        data = path.read_bytes().replace(b"__CLIPVAULT_SESSION_TOKEN__", SESSION_TOKEN.encode("utf-8"))
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
 
     def _serve_file(self, path):
+        if path.name.lower() == "index.html":
+            self._serve_index(path)
+            return
         size = path.stat().st_size
         ctype = mimetypes.guess_type(str(path))[0] or "application/octet-stream"
         range_hdr = self.headers.get("Range", "")
@@ -484,8 +513,26 @@ class Handler(BaseHTTPRequestHandler):
                 self.wfile.write(chunk)
                 remaining -= len(chunk)
 
+    def _require_token(self):
+        if session_token_ok(self.headers):
+            return True
+        self._send_json(403, {"ok": False, "error": "missing or invalid session token - reload the page via the desktop shortcut"})
+        return False
+
+    def _read_body(self, limit=MAX_POST_BODY):
+        raw = self.headers.get("Content-Length", "0") or "0"
+        try:
+            n = int(raw)
+        except ValueError:
+            raise ValueError("bad Content-Length")
+        if n < 0 or n > limit:
+            raise ValueError("request body too large")
+        return self.rfile.read(n) if n else b""
+
     def do_GET(self):
         parsed = urlparse(self.path)
+        if parsed.path in SENSITIVE_GET_PATHS and not self._require_token():
+            return
         if parsed.path == "/api/inbox-status":
             self._send_json(200, {"ok": True, **inbox_status()})
             return
@@ -517,8 +564,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         if parsed.path.startswith("/media/"):
             rel = unquote(parsed.path[len("/media/"):])
-            target = (LIBRARY/rel).resolve()
-            if not str(target).startswith(str(LIBRARY.resolve())) or not target.is_file():
+            target = contained_path(LIBRARY, rel)
+            if target is None or target.suffix.lower() not in VIDEO_EXTS or not target.is_file():
                 self.send_error(404, "Not found")
                 return
             self._serve_file(target)
@@ -533,12 +580,12 @@ class Handler(BaseHTTPRequestHandler):
             self.send_error(404, "Not found")
 
     def do_POST(self):
+        if not self._require_token():
+            return
         parsed = urlparse(self.path)
         if parsed.path == "/api/update/apply":
             try:
-                n = int(self.headers.get("Content-Length", "0") or 0)
-                if n:
-                    self.rfile.read(n)
+                self._read_body()
                 result = start_update_apply(port=self.server.server_address[1])
                 self._send_json(200 if result.get("ok") else 400, result)
             except Exception as e:
@@ -546,9 +593,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         if parsed.path == "/api/sort":
             try:
-                n = int(self.headers.get("Content-Length", "0") or 0)
-                if n:
-                    self.rfile.read(n)
+                self._read_body()
                 result = start_sort_job()
                 self._send_json(200 if result.get("ok") else 500, result)
             except ValueError as e:
@@ -558,8 +603,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         if parsed.path == "/api/share":
             try:
-                n = int(self.headers.get("Content-Length", "0") or 0)
-                data = json.loads(self.rfile.read(n).decode("utf-8")) if n else {}
+                raw = self._read_body()
+                data = json.loads(raw.decode("utf-8")) if raw else {}
                 clip_id = data.get("id")
                 if not isinstance(clip_id, int):
                     raise ValueError("missing integer clip id")
@@ -579,10 +624,10 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(404, {"ok": False, "error": "unknown endpoint"})
             return
         try:
-            n = int(self.headers.get("Content-Length", "0"))
-            if n <= 0 or n > 1_000_000:
+            raw = self._read_body()
+            if not raw:
                 raise ValueError("bad Content-Length")
-            data = json.loads(self.rfile.read(n).decode("utf-8"))
+            data = json.loads(raw.decode("utf-8"))
             decisions = data.get("decisions")
             with LOCK:
                 results = apply_review.apply_decisions_list(decisions, rebuild=True)

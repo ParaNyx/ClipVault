@@ -1,5 +1,5 @@
 """Shared routing helpers for the clip-library tools."""
-import os, re, shutil, statistics
+import json, os, re, shutil, statistics
 from pathlib import Path
 
 PROJECT = Path(__file__).resolve().parent.parent  # repo root (e.g. <repo>)
@@ -8,7 +8,7 @@ LIBRARY = Path(os.environ.get("CLIPVAULT_LIBRARY") or (_sibling if _sibling.is_d
 ROOT = LIBRARY  # media library root (legacy alias used for clip paths)
 TOOLS = PROJECT/"tools"
 
-VERSION = "1.3.2"
+VERSION = "1.3.3"
 
 
 def parse_version(text):
@@ -79,7 +79,7 @@ def pick_audio_peaks(levels_by_ts, duration, limit=3, avoid=()):
     return sorted(picked)
 
 
-def release_whats_new(body, limit=600):
+def release_whats_new(body, limit=1200):
     """Plain-text 'What's new' excerpt from a GitHub release body.
 
     Picks the bullet list under a "What's new" heading when present,
@@ -135,6 +135,30 @@ def release_whats_new(body, limit=600):
         cut = text.rfind("\n", 0, limit)
         text = text[:cut if cut > 0 else limit].rstrip() + "…"
     return text.strip()
+
+
+def atomic_write_json(path, data):
+    """Write JSON via a temp file in the same directory, then replace.
+
+    A crash mid-write can never leave a truncated library file behind:
+    readers see either the old complete file or the new complete file.
+    """
+    path = Path(path)
+    tmp = path.with_name(path.name + f".tmp.{os.getpid()}")
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=2, ensure_ascii=False)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
+
+
+def contained_path(root, rel):
+    """Resolve `rel` under `root`; return None if it escapes the root."""
+    if rel is None:
+        return None
+    root_p = Path(root).resolve()
+    target = (root_p / str(rel)).resolve()
+    return target if target == root_p or root_p in target.parents else None
 
 
 def parse_sha256sums(text):
