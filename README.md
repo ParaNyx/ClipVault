@@ -198,6 +198,7 @@ Design backups live in `tools/backups/` if you ever want to roll the look back.
 
 ## What's new
 
+- **v1.3.0** (beta) - Sorter accuracy beta: clips over 30s get dense + audio-peak frames and higher-resolution frame extraction, descriptions can run a little longer on long clips, and a word-count guardrail keeps description style consistent.
 - **v1.2.10** - Day subheadings inside game categories are easier to read (brighter pill styling instead of dim grey text).
 - **v1.2.9** - Game categories are now grouped by recording day (newest first, with day subheadings); Review/Favorites stay flat. Fixed a race where deleting clips quickly could show a network error while the server still applied the action.
 - **v1.2.8** - Fixed the website not refreshing after sorting finishes (no-cache headers + cache-busting reload, so the newly sorted library actually appears), and tuned sorter recognition/description instructions (full-size frame checks for HUD cues).

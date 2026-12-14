@@ -36,6 +36,8 @@ moment in question with ffmpeg (e.g. 50%, 97%) and look again before deciding.
 
 Contact sheets are an overview and get downscaled by the vision model - small HUD details can be lost. For any clip whose game is not immediately obvious from the sheet, open the individual frame files (`cNNN_08.jpg`, `cNNN_35.jpg`, `cNNN_60.jpg`, `cNNN_87.jpg`) at full size and inspect the corners (HUD, minimap, status icons) before deciding. If needed, crop/zoom a HUD corner from a frame with ffmpeg/PIL and look again. Do this before settling on Unknown/low confidence.
 
+For clips longer than 30 seconds this dense pass is mandatory, not optional: also open the extra frames extracted for that clip (the 20/50/65/80/95% frames and any `aNNN` audio-peak frames listed in meta.json `extra_frames`) before writing the description. Audio-peak frames were picked where the soundtrack spikes (gunfire, impacts, crashes, shouting) — check what is happening at those moments. Describe the arc across the whole clip (beginning → key event → outcome), not just the setting.
+
 Batch consistency matters: clips from the same recording session (same HUD, art style, overlays and overall look) are almost certainly the same game. If some clips in the batch are confidently identified, apply that same game at medium confidence to visually consistent ambiguous siblings instead of Unknown-ing them one by one — the human can fix a wrong category in Review far more easily than a pile of Unknowns. Only split a visually consistent group if frames genuinely conflict.
 
 Games in this library (use these exact names):
@@ -81,7 +83,7 @@ Field rules:
   `helipad-to-police-parking-fight`, `discord-announcements-spawn-field`).
   Describe only what is visible — no invented kills/loot/events. Regex:
   `^[a-z0-9]+(-[a-z0-9]+)*$`.
-- `description`: ONE short plain sentence (about 15 words max) saying what
+- `description`: ONE short plain sentence (about 15 words max; longer clips over ~30s may use up to ~30 words / two short sentences when the action has phases or an outcome worth stating) saying what
   happens, in simple words a friend would use ("Lambo driving, then a
   shootout"). No lists of menu items, no $ amounts or HUD trivia unless that
   IS the clip. Mention alt-tabs/death screens only if they dominate. Describe the action you can see, not text burned into the frame (title cards, REC overlays, captions) - reading a label is not a description. If the clip is mostly menus, a death screen or inventory, say that plainly instead of inventing gameplay. Right level of detail, e.g.: "Player crosses open ground toward a compound as shots ring out nearby." / "Lambo driving through the city, then a shootout at the intersection." / "Desktop recording of Discord announcements and spawn settings."
