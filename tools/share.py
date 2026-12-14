@@ -174,6 +174,15 @@ def is_catbox_url(url):
     return p.scheme == "https" and (host == "catbox.moe" or host.endswith(".catbox.moe"))
 
 
+class _CatboxRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Follow redirects only to other Catbox URLs (confirm fetch)."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not is_catbox_url(newurl):
+            return None
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
 def _confirm_serves(url, progress_cb=None):
     """Catbox serves files directly (no transcoding) — confirm the returned
     link actually answers before reporting Done."""
@@ -182,7 +191,8 @@ def _confirm_serves(url, progress_cb=None):
     for _ in range(6):
         try:
             req = urllib.request.Request(url, headers={"Range": "bytes=0-1023", "User-Agent": "ClipVault/1.0"})
-            with urllib.request.urlopen(req, timeout=30) as r:
+            opener = urllib.request.build_opener(_CatboxRedirectHandler())
+            with opener.open(req, timeout=30) as r:
                 if r.status in (200, 206):
                     return True
         except Exception:

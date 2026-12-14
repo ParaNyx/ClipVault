@@ -75,6 +75,22 @@ SENSITIVE_GET_PATHS = {"/api/sort-status", "/api/current-job", "/api/current-sha
 MAX_POST_BODY = 1_000_000
 
 
+def valid_host_header(headers, port):
+    """True only for loopback Host headers for this server's port.
+
+    Closes DNS-rebinding: a malicious site whose domain resolves to
+    127.0.0.1 arrives with its own name in Host and is rejected before
+    the page (and its session token) is ever served.
+    """
+    try:
+        host = (headers.get("Host", "") or "").strip().lower()
+    except AttributeError:
+        return False
+    allowed = {f"127.0.0.1:{port}", f"localhost:{port}", f"[::1]:{port}",
+               "127.0.0.1", "localhost", "[::1]"}
+    return host in allowed
+
+
 def session_token_ok(headers, token=None):
     """True when the request carries this server launch's session token.
 
@@ -583,8 +599,17 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         parsed = urlparse(self.path)
-        if parsed.path in SENSITIVE_GET_PATHS and not self._require_token():
+        if not valid_host_header(self.headers, self.server.server_address[1]):
+            self._send_json(403, {"ok": False, "error": "invalid Host header"})
             return
+        if parsed.path.startswith("/api/"):
+            # Everything under /api/ needs the session token except the
+            # plain (non-force) update-status read used by the updater
+            # health check and the poll that detects a restarting server.
+            is_public_status = (parsed.path == "/api/update-status"
+                                and "force=1" not in (parsed.query or ""))
+            if not is_public_status and not self._require_token():
+                return
         if parsed.path == "/api/inbox-status":
             self._send_json(200, {"ok": True, **inbox_status()})
             return
@@ -632,6 +657,9 @@ class Handler(BaseHTTPRequestHandler):
             self.send_error(404, "Not found")
 
     def do_POST(self):
+        if not valid_host_header(self.headers, self.server.server_address[1]):
+            self._send_json(403, {"ok": False, "error": "invalid Host header"})
+            return
         if not self._require_token():
             return
         parsed = urlparse(self.path)

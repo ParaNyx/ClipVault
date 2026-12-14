@@ -204,7 +204,7 @@ def apply_decisions_list(decisions, rebuild=True):
                 if not src.resolve().is_relative_to(TRASH_DIR.resolve()):
                     raise ValueError("trashed file is not inside _trash")
                 _dest = contained_path(ROOT, rec.get("trashed_from", rec["rel_path"]))
-                if _dest is None:
+                if _dest is None or _dest == ROOT.resolve():
                     raise ValueError("restore path escapes library")
                 dest = unique_dest(_dest)
                 move_file(src, dest)

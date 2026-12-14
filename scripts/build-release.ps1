@@ -84,7 +84,7 @@ if ($size -lt 100000 -or $entries -lt 40 -or -not $verText.Contains($expected)) 
     throw "Zip assertion failed (bytes=$size entries=$entries) - refusing to continue"
 }
 $entryNames = tar -tf $zip
-$forbidden = $entryNames | Where-Object { $_ -match '(^|/)worker\.log$|(^|/)tools/runs/|(^|/)last-sort\.json$|(^|/)descriptions\.csv$|(^|/)index\.html$|\.(mp4|mov|mkv|avi|webm|m4v)$' }
+$forbidden = $entryNames | Where-Object { $_ -match '(^|/)worker\.log$|(^|/)tools/runs/|(^|/)last-sort\.json$|(^|/)descriptions\.csv$|(^|/)index\.html$|(^|/)library\.json\.bak-|\.(mp4|mov|mkv|avi|webm|m4v)$' }
 if ($forbidden) { throw "Zip contains forbidden runtime/private entries: $($forbidden -join ', ')" }
 $stageLib = Join-Path $stage "library.json"
 if (Test-Path $stageLib) {

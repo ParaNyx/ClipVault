@@ -155,7 +155,9 @@ class TestPrepareIntegration(unittest.TestCase):
                 manifest = redescribe.prepare(workdir)
             self.assertEqual(len(manifest), 1)
             self.assertEqual(manifest[0]["id"], 1)
-            self.assertTrue((workdir / "inbox" / manifest[0]["link_name"]).is_file())
+            # Manifest-direct: no linked/copied files — extraction reads originals.
+            self.assertTrue(Path(manifest[0]["source_path"]).is_file())
+            self.assertFalse((workdir / "inbox").exists())
             self.assertTrue((workdir / "meta.json").is_file())
             # Original untouched, still in place.
             self.assertTrue(clip_file.is_file())
