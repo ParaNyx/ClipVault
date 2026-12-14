@@ -95,7 +95,7 @@ Field rules:
   `helipad-to-police-parking-fight`, `discord-announcements-spawn-field`).
   Describe only what is visible — no invented kills/loot/events. Regex:
   `^[a-z0-9]+(-[a-z0-9]+)*$`.
-- `description`: ONE short plain sentence (about 15 words max; longer clips over ~30s may use up to ~30 words / two short sentences when the action has phases or an outcome worth stating) saying what
+- `description`: ONE short plain sentence (about 15 words max for short clips; for longer clips over ~30s aim for 25-32 words in two short sentences when the action has phases or an outcome worth stating - spend the extra words on distinctive details (place, vehicle/weapon, who/what, outcome), not filler, and stay under 35 words) saying what
   happens, in simple words a friend would use ("Lambo driving, then a
   shootout"). No lists of menu items, no $ amounts or HUD trivia unless that
   IS the clip. Mention alt-tabs/death screens only if they dominate. Describe the action you can see, not text burned into the frame (title cards, REC overlays, captions) - reading a label is not a description. If the clip is mostly menus, a death screen or inventory, say that plainly instead of inventing gameplay. Right level of detail, e.g.: "Player crosses open ground toward a compound as shots ring out nearby." / "Lambo driving through the city, then a shootout at the intersection." / "Desktop recording of Discord announcements and spawn settings."
