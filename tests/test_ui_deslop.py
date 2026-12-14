@@ -44,5 +44,15 @@ class TestUiDeslop(unittest.TestCase):
         self.assertIn("#viscount{color:var(--dim);font-size:13px;margin-left:auto;font-variant-numeric:tabular-nums}", self.text)
 
 
+    def test_font_files_ship_and_old_fonts_removed(self):
+        fdir = BUILD.parent.parent / "assets" / "fonts"
+        for name in ("manrope-400.woff2", "manrope-600.woff2", "manrope-800.woff2",
+                     "sora-700.woff2", "jetbrainsmono-400.woff2", "jetbrainsmono-600.woff2"):
+            f = fdir / name
+            self.assertTrue(f.is_file() and f.stat().st_size > 3000, name)
+        for name in ("inter-400.woff2", "spacegrotesk-700.woff2", "orbitron-700.woff2"):
+            self.assertFalse((fdir / name).exists(), name)
+
+
 if __name__ == "__main__":
     unittest.main()
