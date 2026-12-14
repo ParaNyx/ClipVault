@@ -7,7 +7,7 @@ assignees: []
 ---
 
 **ClipVault version**
-<!-- e.g. v1.3.3 - check the release name -->
+<!-- e.g. v1.3.4 - check the release name -->
 
 **Windows version**
 <!-- e.g. Windows 11 24H2 -->

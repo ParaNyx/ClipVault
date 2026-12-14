@@ -330,6 +330,8 @@ def apply_decisions_list(decisions, rebuild=True):
             highlight_ids.append(rid)
             results.append({"id": rid, "ok": True, "action": action,
                             "message": f"sorted to {dest.relative_to(ROOT)}"})
+        except PermissionError as e:
+            results.append({"id": d.get("id"), "ok": False, "action": d.get("action"), "message": str(e)})
         except ValueError as e:
             results.append({"id": d.get("id"), "ok": False, "action": d.get("action"), "message": str(e)})
         except Exception as e:
