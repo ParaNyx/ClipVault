@@ -9,7 +9,7 @@ so <video> seeking works). POST /api/review applies human review decisions
 clips ready, spawns the OpenCode worker (same prompt as Sort-New-Clips.cmd);
 GET /api/sort-status reports job progress from the run log.
 """
-import argparse, json, mimetypes, shutil, subprocess, sys, threading, time, webbrowser, glob
+import argparse, json, mimetypes, re, shutil, subprocess, sys, threading, time, webbrowser, glob
 import hashlib
 import os
 import urllib.error
@@ -27,7 +27,7 @@ VIDEO_EXTS = {".mkv", ".mp4", ".mov", ".avi", ".webm", ".m4v", ".ts", ".mts"}
 MIN_AGE_SEC = 10
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from clip_common import LIBRARY, VERSION, is_newer_version, parse_sha256sums, pick_release_asset, safe_github_url  # noqa: E402
+from clip_common import LIBRARY, VERSION, is_newer_version, parse_sha256sums, pick_release_asset, release_whats_new, safe_github_url  # noqa: E402
 import apply_update as update_mod  # noqa: E402
 import apply_review  # noqa: E402
 import share as share_mod  # noqa: E402
@@ -129,6 +129,37 @@ def resolve_sorter_model(exe, force=False):
 
 
 
+def parse_vault_version(body):
+    """Version string from a served Clip Vault page, or None if absent."""
+    m = re.search(r"Clip Vault v([0-9]+(?:\.[0-9]+)*)", body or "")
+    return m.group(1) if m else None
+
+
+def vault_version_conflict(running, current=VERSION):
+    """True when something responded on the port but is not this version.
+
+    `running` None means nothing usable responded (port looks free);
+    "" means an HTTP response with no recognizable version pill.
+    """
+    if running is None:
+        return False
+    return running != current
+
+
+def running_vault_version(port, timeout=2.0):
+    """Ask the server already on `port` what version it is serving.
+
+    Returns its version string, "" when something responded without a
+    recognizable version, or None when nothing usable responded.
+    """
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=timeout) as resp:
+            body = resp.read(262144).decode("utf-8", errors="replace")
+    except Exception:
+        return None
+    return parse_vault_version(body) or ""
+
+
 def fetch_latest_release(force=False):
     """Check GitHub Releases for a newer Clip Vault (notify-only, phase 1).
 
@@ -142,7 +173,7 @@ def fetch_latest_release(force=False):
         return cached
     result = {"ok": True, "current_version": VERSION, "update_available": False,
               "latest_version": None, "release_url": None, "asset_url": None,
-              "asset_name": None, "asset_size": None, "published_at": None, "checksum_url": None,
+              "asset_name": None, "asset_size": None, "published_at": None, "checksum_url": None, "whats_new": None,
               "checked_at": int(now)}
     try:
         req = urllib.request.Request(
@@ -160,6 +191,7 @@ def fetch_latest_release(force=False):
     result["latest_version"] = tag[1:] if tag[:1] in ("v", "V") else tag
     result["release_url"] = safe_github_url(data.get("html_url"), "https://github.com/ParaNyx/ClipVault/releases/")
     result["published_at"] = data.get("published_at")
+    result["whats_new"] = release_whats_new(data.get("body") or "") or None
     assets = data.get("assets") or []
     asset = pick_release_asset(assets)
     if asset:
@@ -570,13 +602,34 @@ def main():
     ap.add_argument("--open", action="store_true", help="open browser at the vault URL")
     args = ap.parse_args()
     url = f"http://127.0.0.1:{args.port}/"
+    # Port guard: on Windows a second bind can succeed alongside the first
+    # server, after which the browser may keep hitting the stale instance
+    # (e.g. launching the beta while stable is still running). Ask what is
+    # already serving before binding: same version -> just open it;
+    # different version -> say so plainly instead of serving confusion.
+    running = running_vault_version(args.port)
+    if running is not None:
+        if not vault_version_conflict(running, VERSION):
+            print(f"Clip Vault v{VERSION} is already running at {url}", flush=True)
+            if args.open:
+                webbrowser.open(url)
+            return 0
+        shown = f"v{running}" if running else "an unknown version"
+        print(f"Another Clip Vault ({shown}) is already running at {url}. "
+              f"Close its server window first, then relaunch this version (v{VERSION}).", flush=True)
+        return 1
     try:
         server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
     except OSError:
-        print(f"Clip Vault server is already running at {url}", flush=True)
-        if args.open:
-            webbrowser.open(url)
-        return 0
+        running = running_vault_version(args.port)
+        if running is not None and not vault_version_conflict(running, VERSION):
+            print(f"Clip Vault v{VERSION} is already running at {url}", flush=True)
+            if args.open:
+                webbrowser.open(url)
+            return 0
+        print(f"Could not bind {url} (port {args.port} is in use). Close the other "
+              f"Clip Vault server window / program using that port, then relaunch.", flush=True)
+        return 1
     try:
         idx = PROJECT/"index.html"; libf = PROJECT/"library.json"; build_src = TOOLS/"build_index.py"
         if not idx.is_file() or (libf.is_file() and idx.stat().st_mtime < libf.stat().st_mtime) or (build_src.is_file() and idx.stat().st_mtime < build_src.stat().st_mtime):
