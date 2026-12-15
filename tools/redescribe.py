@@ -25,7 +25,7 @@ from pathlib import Path
 from datetime import datetime
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from clip_common import (LIBRARY as ROOT, PROJECT, SLUG_RE, atomic_write_json,
+from clip_common import (LIBRARY as ROOT, NO_WINDOW_FLAGS, PROJECT, SLUG_RE, atomic_write_json,
                          contained_path, description_ok, sanitize_text)
 
 LIB = PROJECT / "library.json"
@@ -101,7 +101,8 @@ def prepare(workdir):
         r = subprocess.run([sys.executable, str(TOOLS / "extract_frames.py"),
                             "--manifest", str(workdir / "manifest.json"),
                             "--workdir", str(workdir),
-                            "--min-age-sec", "0"])
+                            "--min-age-sec", "0"],
+                           creationflags=NO_WINDOW_FLAGS)
         if r.returncode != 0:
             raise SystemExit(f"extract_frames failed with exit code {r.returncode}")
     print(f"REDESCRIBE_READY clips={len(manifest)} workdir={workdir}")

@@ -175,6 +175,9 @@ def launch_server(repo, port, log_path, open_browser=True):
     cmd = [sys.executable, str(repo / "tools" / "serve_index.py"), "--port", str(port)]
     if open_browser:
         cmd.append("--open")
+    # Detached server relaunch (allowlisted in
+    # test_no_window_subprocess.py): DETACHED_PROCESS has no console by
+    # construction; CREATE_NO_WINDOW must NOT be stacked on it.
     flags = 0
     if os.name == "nt":
         flags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) | getattr(subprocess, "DETACHED_PROCESS", 0)

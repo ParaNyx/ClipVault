@@ -37,7 +37,7 @@ import argparse, json, re, subprocess, sys
 from pathlib import Path
 from datetime import datetime
 
-from clip_common import atomic_write_json, contained_path, dest_for, unique_dest, move_file, SLUG_RE, GAMES, sanitize_text, write_last_sort, canonical_game, valid_game_name, PROJECT, LIBRARY
+from clip_common import NO_WINDOW_FLAGS, atomic_write_json, contained_path, dest_for, unique_dest, move_file, SLUG_RE, GAMES, sanitize_text, write_last_sort, canonical_game, valid_game_name, PROJECT, LIBRARY
 ROOT = LIBRARY
 TOOLS = PROJECT/"tools"
 LIB = PROJECT/"library.json"
@@ -355,7 +355,8 @@ def apply_decisions_list(decisions, rebuild=True):
                 log.write(f"id={r['id']} {r['action']} ok={r['ok']} {r['message']}\n")
         if rebuild:
             proc = subprocess.run([sys.executable, str(TOOLS/"build_index.py")],
-                                  capture_output=True, text=True, timeout=900)
+                                  capture_output=True, text=True, timeout=900,
+                                  creationflags=NO_WINDOW_FLAGS)
             if proc.returncode != 0:
                 raise ValueError(f"index rebuild failed: {(proc.stderr or '')[-800:]}")
     return results

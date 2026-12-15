@@ -17,7 +17,7 @@ from pathlib import Path
 from datetime import datetime
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from clip_common import (LIBRARY, PROJECT, atomic_write_json, contained_path,  # noqa: E402
+from clip_common import (LIBRARY, NO_WINDOW_FLAGS, PROJECT, atomic_write_json, contained_path,  # noqa: E402
                          find_tool, fingerprint, move_file, sanitize_text, unique_dest,
                          write_last_sort)
 
@@ -39,7 +39,8 @@ def probe_media(path):
                         "-show_entries", "stream=codec_type,codec_name",
                         "-show_entries", "format=duration,format_name",
                         "-of", "json", str(path)],
-                       capture_output=True, text=True, timeout=120)
+                       capture_output=True, text=True, timeout=120,
+                       creationflags=NO_WINDOW_FLAGS)
     try:
         data = json.loads(r.stdout)
     except Exception:
@@ -65,7 +66,8 @@ def probe_keyframes(path):
                         "-select_streams", "v:0",
                         "-show_entries", "frame=pts_time,best_effort_timestamp_time",
                         "-of", "json", str(path)],
-                       capture_output=True, text=True, timeout=300)
+                       capture_output=True, text=True, timeout=300,
+                       creationflags=NO_WINDOW_FLAGS)
     if r.returncode != 0:
         raise RuntimeError(f"could not read keyframes from {Path(path).name}: {(r.stderr or '')[:200]}")
     try:
@@ -307,7 +309,8 @@ def run_ffmpeg_trim(src, dst, start, length, progress_cb=None):
            "-t", f"{length:.3f}", "-c", "copy",
            "-avoid_negative_ts", "make_zero",
            "-progress", "pipe:1", "-nostats", "-y", str(dst)]
-    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                            creationflags=NO_WINDOW_FLAGS)
     tail = deque(maxlen=20)
     for line in proc.stdout:
         tail.append(line.rstrip())
@@ -471,7 +474,8 @@ def do_trim(clip_id, start, end, trash_original=False, progress_cb=None, rebuild
     if rebuild:
         cb(97, "Rebuilding index\u2026")
         proc = subprocess.run([sys.executable, str(TOOLS / "build_index.py")],
-                              capture_output=True, text=True, timeout=900)
+                              capture_output=True, text=True, timeout=900,
+                              creationflags=NO_WINDOW_FLAGS)
         if proc.returncode != 0:
             raise RuntimeError(f"index rebuild failed: {(proc.stderr or '')[-400:]}")
     cb(100, "Done")

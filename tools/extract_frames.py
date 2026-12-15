@@ -13,7 +13,7 @@ from datetime import datetime
 from concurrent.futures import ThreadPoolExecutor
 from PIL import Image, ImageDraw, ImageFont
 
-from clip_common import LIBRARY as ROOT, find_tool as _shared_find_tool, pick_audio_peaks
+from clip_common import LIBRARY as ROOT, NO_WINDOW_FLAGS, find_tool as _shared_find_tool, pick_audio_peaks
 EXTS = {".mkv", ".mp4", ".mov", ".avi", ".webm", ".m4v", ".ts", ".mts"}
 PCTS = [8, 35, 60, 87]
 
@@ -30,7 +30,8 @@ FFPROBE = find_tool("ffprobe")
 
 def duration(p):
     r = subprocess.run([FFPROBE,"-v","error","-show_entries","format=duration","-of","json",str(p)],
-                       capture_output=True, text=True, timeout=30)
+                       capture_output=True, text=True, timeout=30,
+                       creationflags=NO_WINDOW_FLAGS)
     return float(json.loads(r.stdout)["format"]["duration"])
 
 def audio_peak_timestamps(path, duration, limit=3, avoid=(), avoid_radius=3.0, min_separation=5.0):
@@ -44,7 +45,8 @@ def audio_peak_timestamps(path, duration, limit=3, avoid=(), avoid_radius=3.0, m
     try:
         r = subprocess.run([FFMPEG, "-hide_banner", "-i", str(path), "-vn",
                             "-af", "astats=metadata=1:reset=1,ametadata=print:key=lavfi.astats.Overall.Peak_level",
-                            "-f", "null", "-"], capture_output=True, timeout=120)
+                            "-f", "null", "-"], capture_output=True, timeout=120,
+                           creationflags=NO_WINDOW_FLAGS)
     except Exception:
         return []
     text = (r.stdout or b"").decode("utf-8", errors="replace") + (r.stderr or b"").decode("utf-8", errors="replace")
@@ -115,7 +117,8 @@ def main():
             return True
         r = subprocess.run([FFMPEG,"-hide_banner","-loglevel","error","-ss",f"{seek:.2f}","-i",m["path"],
                             "-frames:v","1","-vf","scale=960:-1","-q:v","4","-y",str(out)],
-                           capture_output=True, text=True, timeout=120)
+                           capture_output=True, text=True, timeout=120,
+                           creationflags=NO_WINDOW_FLAGS)
         return out.exists() and out.stat().st_size > 1000
 
     jobs = []

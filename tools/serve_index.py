@@ -28,7 +28,7 @@ VIDEO_EXTS = {".mkv", ".mp4", ".mov", ".avi", ".webm", ".m4v", ".ts", ".mts"}
 MIN_AGE_SEC = 10
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from clip_common import LIBRARY, VERSION, contained_path, group_release_notes, is_newer_version, parse_sha256sums, pick_release_asset, release_whats_new, safe_github_url  # noqa: E402
+from clip_common import LIBRARY, NO_WINDOW_FLAGS, VERSION, contained_path, group_release_notes, is_newer_version, parse_sha256sums, pick_release_asset, release_whats_new, safe_github_url  # noqa: E402
 import apply_update as update_mod  # noqa: E402
 import apply_review  # noqa: E402
 import share as share_mod  # noqa: E402
@@ -153,7 +153,7 @@ def list_available_models(exe):
     if not exe:
         return []
     try:
-        r = subprocess.run([exe, "models"], capture_output=True, text=True, timeout=20)
+        r = subprocess.run([exe, "models"], capture_output=True, text=True, timeout=20, creationflags=NO_WINDOW_FLAGS)
         return [ln.strip() for ln in (r.stdout or "").splitlines() if ln.strip()]
     except Exception:
         return []
@@ -319,7 +319,8 @@ def verify_worker_cage(exe, job_dir, expected_permissions, timeout=30):
     try:
         r = subprocess.run([exe, "debug", "config"], cwd=str(job_dir),
                            env=worker_child_env(), capture_output=True,
-                           text=True, timeout=timeout)
+                           text=True, timeout=timeout,
+                           creationflags=NO_WINDOW_FLAGS)
     except Exception as e:
         return False, f"debug config could not run: {e}"
     if r.returncode != 0:
@@ -495,6 +496,9 @@ def _start_update_apply_locked(port=8765):
         return {"ok": False, "error": str(e)[:300]}
     backup = upd_dir / f"backup-{latest}-{int(time.time())}"
     logfh = open(upd_dir / "update-apply.log", "ab")
+    # Detached-updater handoff (allowlisted in test_no_window_subprocess.py):
+    # DETACHED_PROCESS gives the updater no console by construction;
+    # CREATE_NO_WINDOW must NOT be stacked on it.
     flags = 0
     if os.name == "nt":
         flags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) | getattr(subprocess, "DETACHED_PROCESS", 0)
@@ -579,7 +583,8 @@ def start_sort_job():
         cmd += ["--auto", "--archived", "--title", "Clip Sorter Worker", SORT_PROMPT]
         proc = subprocess.Popen(
             cmd, cwd=str(job_dir), env=worker_child_env(),
-            stdin=subprocess.DEVNULL, stdout=logf, stderr=subprocess.STDOUT)
+            stdin=subprocess.DEVNULL, stdout=logf, stderr=subprocess.STDOUT,
+            creationflags=NO_WINDOW_FLAGS)
         logf.close()
         JOBS[jid] = {"id": jid, "proc": proc, "log_path": str(log_path), "model": sorter_model, "model_source": sorter_source,
                      "worker_dir": str(job_dir),
@@ -639,7 +644,8 @@ def start_redescribe_job():
         cmd += ["--auto", "--archived", "--title", "Clip Redescribe Worker", prompt]
         proc = subprocess.Popen(
             cmd, cwd=str(workdir), env=worker_child_env(),
-            stdin=subprocess.DEVNULL, stdout=logf, stderr=subprocess.STDOUT)
+            stdin=subprocess.DEVNULL, stdout=logf, stderr=subprocess.STDOUT,
+            creationflags=NO_WINDOW_FLAGS)
         logf.close()
         JOBS[jid] = {"id": jid, "proc": proc, "log_path": str(log_path), "model": sorter_model, "model_source": sorter_source,
                      "worker_dir": str(workdir),
@@ -690,7 +696,8 @@ def _share_worker(clip_id):
                 raise ValueError(f"no such clip id {clip_id}")
             share = share_mod.share_record(rec, progress_cb=cb)
             subprocess.run([sys.executable, str(TOOLS/"build_index.py")],
-                           capture_output=True, text=True, timeout=900)
+                           capture_output=True, text=True, timeout=900,
+                           creationflags=NO_WINDOW_FLAGS)
             job.update(status="done", progress=100, phase="Done", url=share["url"], share=share, error=None)
         except Exception as e:
             job.update(status="failed", phase="Failed", error=str(e))
@@ -1108,7 +1115,7 @@ def main():
         idx = PROJECT/"index.html"; libf = PROJECT/"library.json"; build_src = TOOLS/"build_index.py"
         if not idx.is_file() or (libf.is_file() and idx.stat().st_mtime < libf.stat().st_mtime) or (build_src.is_file() and idx.stat().st_mtime < build_src.stat().st_mtime):
             print("Building Clip Vault site (first run / library or generator changed)…", flush=True)
-            subprocess.run([sys.executable, str(TOOLS/"build_index.py")], timeout=900)
+            subprocess.run([sys.executable, str(TOOLS/"build_index.py")], timeout=900, creationflags=NO_WINDOW_FLAGS)
     except Exception as e:
         print(f"auto-build skipped: {e}", flush=True)
     print(f"Clip Vault serving {ROOT} at {url}  (Ctrl+C to stop)", flush=True)
