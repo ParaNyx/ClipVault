@@ -19,7 +19,7 @@ from pathlib import Path
 from datetime import datetime
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from clip_common import LIBRARY, PROJECT, contained_path  # noqa: E402
+from clip_common import LIBRARY, NO_WINDOW_FLAGS, PROJECT, contained_path  # noqa: E402
 
 LIB = PROJECT/"library.json"
 CATBOX_LIMIT = 195 * 1024 * 1024  # Catbox's limit is 200 MB; keep a safety margin
@@ -36,7 +36,8 @@ def probe(path):
     ffprobe = find_tool("ffprobe")
     r = subprocess.run([ffprobe,"-v","error","-show_entries","stream=codec_type,codec_name,width,height",
                         "-show_entries","format=duration,format_name","-of","json",str(path)],
-                       capture_output=True, text=True, timeout=60)
+                       capture_output=True, text=True, timeout=60,
+                       creationflags=NO_WINDOW_FLAGS)
     try:
         data = json.loads(r.stdout)
     except Exception:
@@ -62,7 +63,7 @@ def pick_encoder():
     if _ENCODER:
         return _ENCODER
     ffmpeg = find_tool("ffmpeg")
-    r = subprocess.run([ffmpeg, "-hide_banner", "-encoders"], capture_output=True, text=True, timeout=60)
+    r = subprocess.run([ffmpeg, "-hide_banner", "-encoders"], capture_output=True, text=True, timeout=60, creationflags=NO_WINDOW_FLAGS)
     avail = r.stdout or ""
     import tempfile as _tf
     for cand in ("libx264", "h264_nvenc", "h264_amf", "h264_qsv", "h264_mf", "libopenh264", "libbytevc0"):
@@ -73,7 +74,8 @@ def pick_encoder():
             t = subprocess.run([ffmpeg, "-hide_banner", "-loglevel", "error",
                                 "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=30:duration=0.5",
                                 "-c:v", cand, "-pix_fmt", "yuv420p", "-y", str(test_out)],
-                               capture_output=True, text=True, timeout=60)
+                               capture_output=True, text=True, timeout=60,
+                               creationflags=NO_WINDOW_FLAGS)
             if t.returncode == 0 and test_out.is_file() and test_out.stat().st_size > 1000:
                 _ENCODER = cand
                 return cand
@@ -101,7 +103,8 @@ def run_compress(src, dst, scale_w, crf, duration, progress_cb=None):
            "-i", str(src), "-vf", vf] + vargs + \
           ["-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart",
            "-y", str(dst)]
-    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                            creationflags=NO_WINDOW_FLAGS)
     from collections import deque
     tail = deque(maxlen=20)
     for line in proc.stdout:
@@ -294,7 +297,8 @@ def main():
         share = share_record(rec, progress_cb=cb, dry_run=args.dry_run)
         if not args.dry_run:
             subprocess.run([sys.executable, str(PROJECT/"tools"/"build_index.py")],
-                           capture_output=True, text=True, timeout=900)
+                           capture_output=True, text=True, timeout=900,
+                           creationflags=NO_WINDOW_FLAGS)
     elif args.file:
         share = share_file(Path(args.file), progress_cb=cb, dry_run=args.dry_run)
     else:

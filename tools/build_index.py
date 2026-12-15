@@ -14,7 +14,7 @@ from datetime import datetime, timedelta
 from concurrent.futures import ThreadPoolExecutor
 
 PROJECT = Path(__file__).resolve().parent.parent   # repo root (e.g. <repo>)
-from clip_common import LIBRARY as ROOT, VERSION, contained_path, find_tool as _shared_find_tool, is_trimmed_record
+from clip_common import LIBRARY as ROOT, NO_WINDOW_FLAGS, VERSION, contained_path, find_tool as _shared_find_tool, is_trimmed_record
 LIB = PROJECT/"library.json"
 THUMBS = PROJECT/"thumbs"; THUMBS.mkdir(exist_ok=True)
 GAME_ORDER = ["Review", "DayZ", "Rob Run", "Wardogs", "Montages", "Desktop", "Trash"]
@@ -111,7 +111,8 @@ def ensure_poster(clip):
     seek = max(1.0, min(dur-1.0, dur*pct/100.0))
     r = subprocess.run([find_ffmpeg(),"-hide_banner","-loglevel","error","-ss",f"{seek:.2f}","-i",str(src),
                         "-frames:v","1","-vf","scale=640:-1","-q:v","4","-y",str(out)],
-                       capture_output=True, text=True, timeout=120)
+                       capture_output=True, text=True, timeout=120,
+                       creationflags=NO_WINDOW_FLAGS)
     if not (out.exists() and out.stat().st_size > 5000):
         return f"poster FAIL {clip['filename']}: {(r.stderr or '')[:160]}"
     return None

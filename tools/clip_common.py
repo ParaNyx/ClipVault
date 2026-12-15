@@ -1,6 +1,18 @@
 """Shared routing helpers for the clip-library tools."""
-import glob, json, os, re, shutil, statistics, time
+import glob, json, os, re, shutil, statistics, subprocess, time
 from pathlib import Path
+
+# Windows console-flash fix: console-subsystem children (python.exe,
+# ffmpeg/ffprobe, opencode-cli) spawned by a server that itself has no
+# console (e.g. relaunched detached by the updater) each allocate a new
+# visible console window unless CREATE_NO_WINDOW is passed. Every
+# subprocess.run/Popen site in tools/*.py passes
+# creationflags=NO_WINDOW_FLAGS, except the two detached-updater handoffs
+# (CREATE_NEW_PROCESS_GROUP|DETACHED_PROCESS), which have no console by
+# construction and must not stack CREATE_NO_WINDOW. 0 elsewhere (POSIX has
+# no creationflags semantics and subprocess rejects unknown flags there).
+NO_WINDOW_FLAGS = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+NO_WINDOW_KWARGS = {"creationflags": NO_WINDOW_FLAGS}
 
 PROJECT = Path(__file__).resolve().parent.parent  # repo root (e.g. <repo>)
 _sibling = PROJECT.parent/"CLIPS"
@@ -8,7 +20,7 @@ LIBRARY = Path(os.environ.get("CLIPVAULT_LIBRARY") or (_sibling if _sibling.is_d
 ROOT = LIBRARY  # media library root (legacy alias used for clip paths)
 TOOLS = PROJECT/"tools"
 
-VERSION = "1.4.2"
+VERSION = "1.4.3"
 
 
 def find_tool(name, project=None, localappdata=None, home=None):

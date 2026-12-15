@@ -13,7 +13,7 @@ import argparse, json, re, shutil, subprocess, sys
 from pathlib import Path
 from datetime import datetime
 
-from clip_common import atomic_write_json, dest_for, unique_dest, move_file as move, SLUG_RE, GAMES, sanitize_text, description_ok, write_last_sort, canonical_game, valid_game_name, PROJECT, LIBRARY
+from clip_common import NO_WINDOW_FLAGS, atomic_write_json, dest_for, unique_dest, move_file as move, SLUG_RE, GAMES, sanitize_text, description_ok, write_last_sort, canonical_game, valid_game_name, PROJECT, LIBRARY
 ROOT = LIBRARY
 TOOLS = PROJECT/"tools"
 LIB = PROJECT/"library.json"
@@ -190,7 +190,7 @@ def main():
     print(f"done: {n_sorted} sorted, {n_review} to review, {n_err} errors, library now {len(lib['clips'])} clips")
 
     if not args.no_index and n_err == 0:
-        r = subprocess.run([sys.executable, str(TOOLS/"build_index.py")], capture_output=True, text=True, timeout=900)
+        r = subprocess.run([sys.executable, str(TOOLS/"build_index.py")], capture_output=True, text=True, timeout=900, creationflags=NO_WINDOW_FLAGS)
         print((r.stdout or "").strip()[-500:])
         if r.returncode != 0:
             print("INDEX BUILD FAILED:", (r.stderr or "")[-1000:])
