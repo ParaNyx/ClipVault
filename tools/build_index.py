@@ -14,14 +14,14 @@ from datetime import datetime, timedelta
 from concurrent.futures import ThreadPoolExecutor
 
 PROJECT = Path(__file__).resolve().parent.parent   # repo root (e.g. <repo>)
-from clip_common import LIBRARY as ROOT, VERSION, contained_path
+from clip_common import LIBRARY as ROOT, VERSION, contained_path, find_tool as _shared_find_tool, is_trimmed_record
 LIB = PROJECT/"library.json"
 THUMBS = PROJECT/"thumbs"; THUMBS.mkdir(exist_ok=True)
 GAME_ORDER = ["Review", "DayZ", "Rob Run", "Wardogs", "Montages", "Desktop", "Trash"]
 ACCENTS = {
     "DayZ": "#ef4444", "Rob Run": "#f59e0b", "Wardogs": "#22c55e",
     "Montages": "#a855f7", "Desktop": "#94a3b8", "Review": "#eab308", "Trash": "#f87171",
-    "Uploaded": "#22d3ee",
+    "Uploaded": "#22d3ee", "Trimmed": "#f59e0b",
 }
 TRASH_DIR = ROOT/"_trash"
 
@@ -91,11 +91,13 @@ def csv_safe(v):
 
 
 def find_ffmpeg():
-    w = shutil.which("ffmpeg")
-    if w: return w
-    cands = sorted(glob.glob(str(Path.home() / "AppData/Local/CapCut/Apps" / "*" / "ffmpeg.exe")), reverse=True)
-    if cands: return cands[0]
-    raise SystemExit("ffmpeg not found (looked on PATH and in CapCut Apps)")
+    # Shared locator (PATH -> bundled -> WinGet -> known dirs -> CapCut) so
+    # poster generation also works from a server whose inherited PATH is
+    # stale (e.g. launched via desktop shortcut under an old Explorer).
+    try:
+        return _shared_find_tool("ffmpeg")
+    except RuntimeError as e:
+        raise SystemExit(str(e))
 
 def ensure_poster(clip):
     out = THUMBS/f"{Path(clip['filename']).stem}.jpg"
@@ -213,6 +215,7 @@ def main():
             pl_membership.setdefault(cid, []).append(pl.get("id"))
     fav_count = sum(1 for c in clips if c.get("favorite") and c.get("status") != "trashed")
     uploaded_count = sum(1 for c in clips if c.get("shares") and c.get("status") != "trashed")
+    trimmed_count = sum(1 for c in clips if is_trimmed_record(c) and c.get("status") not in ("trashed", "review"))
 
     errors = []
     if not no_posters:
@@ -295,19 +298,20 @@ def main():
             if u0.startswith("http"):
                 share_url = u0
         uploaded_badge = '<span class="upbadge">LINKED</span>' if (share_url and not is_trash) else ""
+        trimmed_badge = '<span class="badge trimmedbadge">TRIMMED</span>' if is_trimmed_record(c) else ""
         cardlink = (f'<a class="cardlink" href="{html.escape(share_url, quote=True)}" target="_blank" '
                     f'rel="noopener" title="{html.escape(share_url, quote=True)}">Link</a>') if (share_url and not is_trash) else ""
         return (
             f'<article class="card{" review" if c.get("status")=="review" else ""}{" trashcard" if is_trash else ""}{" newclip" if c.get("_new") else ""}{"" if c["_exists"] else " missing"}" '
             f'style="--accent:{section_color(c["_section"])}" '
-            f'data-id="{c["id"]}" data-game="{accent_game}" data-status="{html.escape(c.get("status","sorted"), quote=True)}" data-new="{"1" if c.get("_new") else "0"}" data-fav="{"1" if c.get("favorite") else "0"}" data-uploaded="{"1" if share_url else "0"}" data-playlists="{",".join(pl_membership.get(c["id"], []))}" data-shares="{html.escape(json.dumps(c.get("shares") or []), quote=True)}" '
+            f'data-id="{c["id"]}" data-game="{accent_game}" data-status="{html.escape(c.get("status","sorted"), quote=True)}" data-new="{"1" if c.get("_new") else "0"}" data-fav="{"1" if c.get("favorite") else "0"}" data-uploaded="{"1" if share_url else "0"}" data-trimmed="{"1" if is_trimmed_record(c) else "0"}" data-playlists="{",".join(pl_membership.get(c["id"], []))}" data-shares="{html.escape(json.dumps(c.get("shares") or []), quote=True)}" '
             f'data-epoch="{c["_epoch"]}" data-duration="{int(c.get("duration") or 0)}" data-name="{html.escape(c["filename"].lower(), quote=True)}" '
             f'data-search="{search}" data-video="{video}" data-title="{html.escape(c["filename"], quote=True)}" '
             f'data-desc="{html.escape(c["description"], quote=True)}" '
             f'data-meta="{html.escape(c["game"]+" · "+c["date"]+" · "+fmt_dur(c.get("duration"))+" · "+fmt_size(c.get("size")), quote=True)}">'
             f'<div class="thumbwrap"><img loading="lazy" src="{thumb}" alt="">'
             f'<span class="dur">{fmt_dur(c.get("duration"))}</span><span class="play">▶</span>{review_badge}{missing_badge}{new_badge}{uploaded_badge}{delbtn}</div>'
-            f'<div class="body"><div class="meta"><span class="badge">{html.escape(c["_section"])}</span><span>{html.escape(c["date"])}</span>{favbtn}{cardlink}</div>'
+            f'<div class="body"><div class="meta"><span class="badge">{html.escape(c["_section"])}</span><span>{html.escape(c["date"])}</span>{trimmed_badge}{favbtn}{cardlink}</div>'
             f'<p class="desc">{html.escape(c["description"])}</p>'
             f'<p class="file" title="{html.escape(c["filename"], quote=True)}">{html.escape(c["filename"])}</p>'
             f'{panel}</div></article>'
@@ -368,10 +372,19 @@ def main():
                 f'<label class="color-swatch" title="Category color"><input type="color" class="game-color" '
                 f'data-game="{html.escape(g, quote=True)}" value="{col}"><span class="swdot"></span></label></div>')
     filter_btns = "".join(nav_button(g) for g in present if g != "Trash")
-    filter_btns += (f'<button class="fbtn" data-filter="Uploaded" style="--accent:{section_color("Uploaded")}">'
-                    f'Uploaded ({uploaded_count})</button>')
     if trashed:
         filter_btns += nav_button("Trash")
+    # Uploaded + Trimmed sit in their own separated block between the game
+    # categories and PLAYLISTS: two divider lines framing the group, styled
+    # like the existing .side-stats border-top separator above.
+    filter_btns += '<div class="side-separator" role="separator" aria-hidden="true"></div>'
+    filter_btns += '<div class="side-group">'
+    filter_btns += (f'<button class="fbtn" data-filter="Uploaded" style="--accent:{section_color("Uploaded")}">'
+                    f'Uploaded ({uploaded_count})</button>')
+    filter_btns += (f'<button class="fbtn" data-filter="trimmed" style="--accent:{section_color("Trimmed")}">'
+                    f'Trimmed ({trimmed_count})</button>')
+    filter_btns += '</div>'
+    filter_btns += '<div class="side-separator" role="separator" aria-hidden="true"></div>'
 
     display_ids = {c["id"] for c in display}
     playlist_buttons = f'<button class="fbtn" data-filter="Favorites" style="--accent:#fbbf24">★ Favorites ({fav_count})</button>'
@@ -397,7 +410,7 @@ def main():
 <title>Clip Vault — Library Index</title>
 <style>
 __FONTFACES__
-:root{--bg:#0a0c11;--panel:#12151d;--panel2:#191e29;--line:#232936;--line-strong:#33405a;--txt:#eef1f8;--dim:#9aa3b5;--dim2:#7d869b;--r-sm:8px;--r-md:12px;--r-lg:16px;--shadow-card:0 8px 24px rgba(0,0,0,.32);--shadow-pop:0 24px 64px rgba(0,0,0,.55)}
+:root{--bg:#0a0c11;--panel:#12151d;--panel2:#191e29;--line:#232936;--line-strong:#33405a;--txt:#eef1f8;--dim:#9aa3b5;--dim2:#7d869b;--r-sm:8px;--r-md:12px;--r-lg:16px;--shadow-card:0 8px 24px rgba(0,0,0,.32);--shadow-pop:0 24px 64px rgba(0,0,0,.55);color-scheme:dark}
 *{box-sizing:border-box}
 html{scroll-behavior:smooth;background:#07080c}
 body{margin:0;color:var(--txt);font-family:'Manrope','Segoe UI',system-ui,sans-serif;overflow-x:hidden;background:transparent}
@@ -435,6 +448,7 @@ h1{font-family:'Sora','Manrope','Segoe UI',sans-serif;font-weight:700;font-size:
 #search{background:rgba(255,255,255,.04);color:var(--txt);border:1px solid var(--line);border-radius:var(--r-md);padding:8px 16px;font:400 14px/20px 'Manrope',sans-serif;min-width:min(320px,80vw)}
 #search:focus{border-color:var(--line-strong)}
 #sort{background:rgba(255,255,255,.04);color:var(--txt);border:1px solid var(--line);border-radius:var(--r-md);padding:8px 12px;font:600 14px/20px 'Manrope',sans-serif}
+option{background:var(--panel2);color:var(--txt)}
 #viscount{color:var(--dim);font-size:13px;margin-left:auto;font-variant-numeric:tabular-nums}
 section{margin-top:32px}
 h2{display:flex;align-items:center;gap:8px;font-family:'Sora','Manrope',sans-serif;font-weight:700;font-size:22px;line-height:28px;letter-spacing:.04em;text-transform:uppercase;border-bottom:1px solid var(--line);padding-bottom:12px}
@@ -462,6 +476,7 @@ h2 small{color:var(--dim);font-family:'Manrope',sans-serif;font-size:13px;letter
 .body{padding:12px 16px 16px}
 .meta{display:flex;gap:8px;flex-wrap:wrap;font-size:12px;line-height:16px;color:var(--dim);align-items:center}
 .badge{background:var(--accent,#3b82f6);color:#0b0d12;border-radius:var(--r-sm);padding:2px 8px;font-weight:800}
+.trimmedbadge{background:#f59e0b;color:#111}
 .desc{margin:8px 0 6px;font-size:14px;line-height:1.5}
 mark{background:#f59e0b;color:#111;border-radius:4px;padding:0 2px}
 .file{margin:0;font-size:12px;line-height:16px;color:var(--dim2);font-family:'JetBrains Mono',Consolas,monospace;word-break:break-all}
@@ -490,6 +505,10 @@ footer{color:var(--dim2);font-size:12px;line-height:16px;margin-top:32px;border-
 .lb-inner{width:min(1100px,94vw);max-height:94vh;display:flex;flex-direction:column;gap:10px}
 .lb-stage{position:relative;background:#000;border-radius:var(--r-lg);overflow:hidden;border:1px solid var(--line-strong);box-shadow:var(--shadow-pop)}
 #lbvideo{width:100%;max-height:72vh;display:block;background:#000}
+#trimSavingStill{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:#000;z-index:1}
+#trimSavingStill[hidden]{display:none!important}
+#trimSavingLabel{position:absolute;left:50%;bottom:18px;transform:translateX(-50%);z-index:5;pointer-events:none;background:rgba(10,12,16,.82);color:#fff;border:1px solid #ffffff33;border-radius:999px;padding:7px 16px;font:700 13px/18px 'Manrope',sans-serif}
+#trimSavingLabel[hidden]{display:none!important}
 .lb-nav{position:absolute;top:50%;transform:translateY(-50%);background:rgba(10,12,16,.75);color:#fff;border:1px solid #ffffff33;
  width:46px;height:46px;border-radius:50%;font-size:22px;cursor:pointer}
 .lb-nav:hover{background:rgba(245,158,11,.85)}
@@ -545,19 +564,29 @@ footer{color:var(--dim2);font-size:12px;line-height:16px;margin-top:32px;border-
 .trim-timeline{position:relative;flex:1;min-width:0;height:28px;background:#0d0f14;border:1px solid var(--line);border-radius:999px;cursor:pointer;touch-action:none}
 .trim-timeline:focus-visible{outline:2px solid #22d3ee;outline-offset:2px}
 .trim-range{position:absolute;top:0;bottom:0;background:rgba(245,158,11,.35);border-radius:999px;pointer-events:none}
-.trim-playhead{position:absolute;top:-3px;bottom:-3px;width:2px;margin-left:-1px;background:#fff;pointer-events:none}
-.trim-playhead::after{content:"";position:absolute;top:-2px;left:-4px;width:10px;height:10px;border-radius:50%;background:#fff}
-.trim-handle{position:absolute;top:-4px;bottom:-4px;width:14px;margin-left:-7px;background:#f59e0b;border:1px solid #92400e;border-radius:4px;cursor:ew-resize;z-index:2}
-.trim-trash{display:flex;gap:8px;align-items:center;color:var(--dim);font-size:13px;line-height:18px;cursor:pointer}
+.trim-playhead{position:absolute;top:-3px;bottom:-3px;width:18px;margin-left:-9px;pointer-events:auto;cursor:ew-resize;z-index:3}
+.trim-playhead::before{content:"";position:absolute;top:0;bottom:0;left:50%;width:2px;margin-left:-1px;background:#fff}
+.trim-playhead::after{content:"";position:absolute;top:-2px;left:4px;width:10px;height:10px;border-radius:50%;background:#fff}
+.trim-handle{position:absolute;top:-4px;bottom:-4px;width:14px;margin-left:-7px;background:#f59e0b;border:1px solid #92400e;border-radius:4px;cursor:ew-resize;z-index:4}
+.trim-trash{display:flex;gap:8px;align-items:center;color:var(--dim);font-size:13px;line-height:18px;cursor:pointer;min-width:0}
 .trim-trash input{width:16px;height:16px;accent-color:#f59e0b;flex:none}
+/* Single bottom row: the former playlist row is now the left group INSIDE .trim-actions (bottom-left corner, like .lb-actions), sharing one baseline with Save copy/Back at the panel's bottom padding. flex:1+min-width:0 caps it at the space left of the buttons and lets chips wrap inside the group so Save/Back never move. */
+.trim-playlist-row{display:flex;gap:10px;align-items:center;flex-wrap:wrap;flex:1 1 auto;min-width:0}
+.trim-playlist-chips{display:flex;gap:6px;flex-wrap:wrap;align-items:center;min-width:0}
+.trim-playlist-chips .chipbtn{background:transparent;color:var(--dim);border:1px solid var(--line);font:600 12px/16px 'Manrope',sans-serif;border-radius:999px;padding:6px 12px;cursor:pointer;flex:none}
+.trim-playlist-chips .chipbtn.on{color:#0b0d12;background:var(--accent,#38bdf8);border-color:transparent;font-weight:800}
+.trim-playlist-new{display:flex;gap:6px;align-items:center;flex-wrap:wrap;min-width:0}
+.trim-playlist-new input{background:#0d0f14;color:var(--txt);border:1px solid var(--line);border-radius:var(--r-sm);padding:6px 8px;font:400 13px/18px 'Manrope',sans-serif;width:150px}
+#trimNewPlaylistName[hidden]{display:none!important}
+.trim-playlist-new button{background:transparent;color:#4ade80;border:1px solid #22c55e55;font:700 12px/16px 'Manrope',sans-serif;border-radius:999px;padding:6px 12px;cursor:pointer}
 .trim-hint{margin:0;color:var(--dim2);font-size:12px;line-height:16px}
-.trim-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
-.trim-actions button{background:transparent;color:var(--txt);border:1px solid var(--line-strong);font:700 14px/20px 'Manrope',sans-serif;border-radius:var(--r-md);padding:8px 16px;cursor:pointer}
-.trim-actions button:hover{border-color:#f59e0b}
-.trim-actions #trimSave{background:#f59e0b;color:#111;border-color:transparent}
-.trim-actions #trimSave:hover{background:#fbbf24}
-.trim-actions button:disabled{opacity:.45;cursor:default}
-.trim-spacer{flex:1}
+.lb-meta p.trim-hint{margin-bottom:0}
+.trim-actions{display:flex;gap:8px;align-items:flex-end;flex-wrap:nowrap}
+.trim-actions>button{background:transparent;color:var(--txt);border:1px solid var(--line-strong);font:700 14px/20px 'Manrope',sans-serif;border-radius:var(--r-md);padding:8px 16px;cursor:pointer;flex:none}
+.trim-actions>button:hover{border-color:#f59e0b}
+.trim-actions>#trimSave{background:#f59e0b;color:#111;border-color:transparent}
+.trim-actions>#trimSave:hover{background:#fbbf24}
+.trim-actions>button:disabled{opacity:.45;cursor:default}
 #confirmModal{position:fixed;inset:0;background:rgba(4,5,8,.85);z-index:80;display:none;align-items:center;justify-content:center}
 #confirmModal.open{display:flex}
 .cm-box{background:var(--panel2);border:1px solid #ef444466;border-radius:var(--r-lg);padding:24px;width:min(480px,92vw);box-shadow:var(--shadow-pop)}
@@ -598,6 +627,8 @@ section.cat-new h2 .dot{box-shadow:0 0 0 3px rgba(34,197,94,.25)}
 .side-nav .fbtn{text-align:left;border-radius:var(--r-md);padding:10px 16px;display:flex;justify-content:space-between;align-items:center}
 .sidebar .trash-btn{width:100%;text-align:left;padding:10px 16px;border-radius:var(--r-md)}
 .side-stats{border-top:1px solid var(--line);padding-top:16px;display:grid;gap:8px}
+.side-separator{border-top:1px solid var(--line)}
+.side-group{display:flex;flex-direction:column;gap:8px}
 .sstat{display:flex;justify-content:space-between;gap:8px;font-size:12px;line-height:16px;color:var(--dim)}
 .sstat b{color:var(--txt);font-family:'JetBrains Mono',monospace;font-size:12px;font-variant-numeric:tabular-nums}
 .side-games{margin:16px 0 0;padding-top:12px;border-top:1px solid var(--line);font-family:'JetBrains Mono',monospace;font-size:12px;line-height:20px;color:var(--dim2)}
@@ -698,6 +729,8 @@ __SECTIONS__
   <div class="lb-stage">
    <button id="lbclose" title="Close (Esc)">✕</button>
    <video id="lbvideo" controls playsinline preload="metadata"></video>
+    <img id="trimSavingStill" alt="" hidden>
+    <div id="trimSavingLabel" hidden>Saving trimmed copy…</div>
    <div id="lbfallback"><p>This browser can't play this file's codec directly (common for 4K HEVC montages in some browsers).</p>
    <p><a id="lbfilelink" href="#">Open / download the original file instead</a></p></div>
    <button class="lb-nav" id="lbprev" title="Previous (←)">‹</button>
@@ -708,16 +741,21 @@ __SECTIONS__
    <div id="lbTrimPanel" class="lb-trim" hidden>
     <div class="trim-head"><span id="trimRangeLabel">Click the timeline to set the start</span><span id="trimCoarse" class="trim-coarse" hidden></span></div>
     <div class="trim-row"><button id="trimPlay" type="button" title="Play / pause preview">▶</button>
-     <div id="trimTimeline" class="trim-timeline" tabindex="0" role="slider" aria-label="Trim timeline: click to set start and end, drag handles to adjust">
+     <div id="trimTimeline" class="trim-timeline" tabindex="0" role="slider" aria-label="Trim timeline: click to set start and end, drag handles to adjust, drag the white playhead to scrub">
       <div id="trimRange" class="trim-range"></div>
       <div id="trimPlayhead" class="trim-playhead"></div>
       <div id="trimStartHandle" class="trim-handle" hidden></div>
       <div id="trimEndHandle" class="trim-handle" hidden></div>
      </div>
     </div>
-    <p class="trim-hint">Click the timeline to set the start, click again for the end. Drag a handle to fine-tune. Cuts snap to keyframes and the label shows the snapped range; the preview loops your selection.</p>
-    <label class="trim-trash"><input type="checkbox" id="trimTrashOriginal"> Move original to trash after saving</label>
-    <div class="trim-actions"><button id="trimSetStart" type="button">Set start</button><button id="trimSetEnd" type="button">Set end</button><span class="trim-spacer"></span><button id="trimSave" type="button">Save copy</button><button id="trimBack" type="button">Back</button></div>
+    <p class="trim-hint">Click the timeline to set the start, click again for the end. Drag a handle to fine-tune, or drag the white playhead to scrub the preview. Cuts snap to keyframes and the label shows the snapped range; the preview loops your selection.</p>
+    <div class="trim-actions">
+     <div class="trim-playlist-row">
+      <label class="trim-trash"><input type="checkbox" id="trimTrashOriginal"> Move original to trash after saving</label>
+      <div id="trimPlaylistChips" class="trim-playlist-chips"></div>
+      <span class="trim-playlist-new"><input id="trimNewPlaylistName" type="text" maxlength="60" placeholder="New playlist name" hidden><button id="trimCreatePlaylistBtn" type="button">+ New playlist</button></span>
+     </div>
+     <button id="trimSave" type="button">Save copy</button><button id="trimBack" type="button">Back</button></div>
    </div>
   </div>
  </div>
@@ -761,6 +799,7 @@ function apply(){
     if(game==='All') okG=true;
     else if(game==='Favorites') okG=c.dataset.fav==='1';
     else if(game==='Uploaded') okG=c.dataset.uploaded==='1';
+    else if(game==='trimmed') okG=c.dataset.trimmed==='1';
     else if(game.startsWith('Playlist:')) okG=(c.dataset.playlists||'').split(',').includes(game.slice(9));
     else okG=c.dataset.game===game;
     const okQ = !q || c.dataset.search.includes(q);
@@ -780,10 +819,12 @@ function apply(){
     const vis=[...s.querySelectorAll('.card')].some(c=>c.style.display!=='none');
     s.style.display = vis ? '' : 'none';
   });
-  const groupedView = sortMode==='grouped' && !q && (game==='All' || !(game==='Favorites'||game==='Uploaded'||game==='Review'||game==='Trash'||game.startsWith('Playlist:')));
+  const groupedView = sortMode==='grouped' && !q && (game==='All' || !(game==='Favorites'||game==='Uploaded'||game==='trimmed'||game==='Review'||game==='Trash'||game.startsWith('Playlist:')));
   document.querySelectorAll('.day-head').forEach(h=>{ h.style.display = groupedView ? '' : 'none'; });
   viscount.textContent = 'Showing '+n+' of '+cards.length;
-  document.getElementById('noresults').style.display = (n || placeholderShown) ? 'none' : 'block';
+  const noresultsEl=document.getElementById('noresults');
+  noresultsEl.textContent = (game==='trimmed' && !n) ? 'No trimmed copies yet. Trim a clip and the saved copy will appear here.' : 'No clips match that search.';
+  noresultsEl.style.display = (n || placeholderShown) ? 'none' : 'block';
 }
 document.querySelectorAll('.fbtn').forEach(b=>b.addEventListener('click',()=>{
   document.querySelectorAll('.fbtn').forEach(x=>x.classList.remove('active'));
@@ -843,6 +884,20 @@ const PLAYLISTS_DATA=__PLAYLISTDATA__;
 let seenNew=new Set();
 try{ seenNew=new Set(JSON.parse(localStorage.getItem('clipvault.seen.'+LAST_SORT_TS)||'[]')); }catch(e){}
 function saveSeenNew(){ try{ localStorage.setItem('clipvault.seen.'+LAST_SORT_TS, JSON.stringify([...seenNew])); }catch(e){} }
+// Trimmed is a virtual pseudo-category overlapping the game categories:
+// its seen-set is separate so landing on Trimmed clears only the
+// Trimmed glow - the copy's game category keeps glowing (and its NEW
+// badge stays) until that game is visited.
+let seenTrimmedNew=new Set();
+try{ seenTrimmedNew=new Set(JSON.parse(localStorage.getItem('clipvault.seen.trimmed.'+LAST_SORT_TS)||'[]')); }catch(e){}
+function saveSeenTrimmedNew(){ try{ localStorage.setItem('clipvault.seen.trimmed.'+LAST_SORT_TS, JSON.stringify([...seenTrimmedNew])); }catch(e){} }
+function markTrimmedSeen(){
+  let changed=false;
+  cards.forEach(c=>{
+    if(c.dataset.trimmed==='1' && c.dataset.new==='1' && !seenTrimmedNew.has(+c.dataset.id)){ seenTrimmedNew.add(+c.dataset.id); changed=true; }
+  });
+  if(changed) saveSeenTrimmedNew();
+}
 function pruneSeenNewCards(){
   cards.forEach(c=>{
     if(c.dataset.new==='1' && seenNew.has(+c.dataset.id)){
@@ -859,9 +914,15 @@ function updateCategoryGlows(){
     const nc=s.querySelector('.newcount'); if(nc) nc.style.display=has?'':'none';
     document.querySelectorAll('.fbtn').forEach(b=>{ if(b.dataset.filter===cat) b.classList.toggle('has-new', has); });
   });
+  const trimmedBtn=document.querySelector('.fbtn[data-filter="trimmed"]');
+  if(trimmedBtn){
+    const hasTrimmed=cards.some(c=>c.dataset.trimmed==='1' && c.dataset.new==='1' && !seenTrimmedNew.has(+c.dataset.id) && !seenNew.has(+c.dataset.id));
+    trimmedBtn.classList.toggle('has-new', hasTrimmed);
+  }
 }
 function markCategorySeen(cat){
   if(!cat || !LAST_SORT_TS) return;
+  if(cat==='trimmed'){ markTrimmedSeen(); updateCategoryGlows(); return; }
   let changed=false;
   cards.forEach(c=>{
     if(c.dataset.game===cat && c.dataset.new==='1' && !seenNew.has(+c.dataset.id)){ seenNew.add(+c.dataset.id); changed=true; }
@@ -878,6 +939,29 @@ try{
     showToast((LAST_SORT_LABEL?LAST_SORT_LABEL+': ':'')+nUnseen+' new clip(s) — their categories are glowing until you open them.');
   }
 }catch(e){}
+// ---- trim landing: consume cv_land_filter on load (never land on All after a save) ----
+// Trim landing takes precedence over generic view preservation.
+let trimLandingApplied=false;
+function applyLandingFilter(filterValue){
+  const btn=[...document.querySelectorAll('.fbtn')].find(b=>b.dataset.filter===filterValue);
+  if(btn){ btn.click(); window.scrollTo(0,0); return true; }
+  return false;
+}
+try{
+  const landIntent=sessionStorage.getItem('cv_land_filter');
+  if(landIntent){
+    trimLandingApplied=true;
+    sessionStorage.removeItem('cv_land_filter');
+    sessionStorage.removeItem('cv_preserve_view');
+    if(landIntent.startsWith('playlist:')){
+      const pid=landIntent.slice('playlist:'.length);
+      if(!applyLandingFilter('Playlist:'+pid)) applyLandingFilter('trimmed');
+    } else if(landIntent==='trimmed'){
+      applyLandingFilter('trimmed');
+    }
+    window.scrollTo(0,0);
+  }
+}catch(e){}
 // ---- review submissions ----
 function downloadDecisions(payload){
   const list=Array.isArray(payload)?payload:[payload];
@@ -889,7 +973,7 @@ function downloadDecisions(payload){
   setTimeout(()=>URL.revokeObjectURL(a.href),4000);
 }
 let actionBusy=false;
-async function submitReview(payload, btn, doneLabel, alreadyBusy){
+async function submitReview(payload, btn, doneLabel, alreadyBusy, viewOpts){
   if(actionBusy && !alreadyBusy) return;
   actionBusy=true;
   const payloads=Array.isArray(payload)?payload:[payload];
@@ -907,7 +991,8 @@ async function submitReview(payload, btn, doneLabel, alreadyBusy){
     const j=await r.json().catch(()=>({ok:false,error:'bad response (HTTP '+r.status+')'}));
     if(!r.ok || !j.ok) throw new Error((j.results&&j.results.find(x=>!x.ok)&&j.results.find(x=>!x.ok).message)||j.error||('HTTP '+r.status));
     showToast(doneLabel+' — reloading…');
-    setTimeout(()=>reloadFresh(),400);
+    const reopenLb=(viewOpts && typeof viewOpts.reopenLb==='boolean') ? viewOpts.reopenLb : defaultReopenLbFor(payloads);
+    setTimeout(()=>reloadPreservingView(reopenLb),400);
   }catch(err){
     actionBusy=false; showToast('Could not apply: '+err.message, true);
     if(btn){ btn.disabled=false; if(old!==null) btn.textContent=old; }
@@ -1069,7 +1154,7 @@ cards.forEach(card=>{
   const fb=card.querySelector('.favbtn');
   if(fb) fb.addEventListener('click',e=>{
     e.stopPropagation();
-    submitReview({action:'favorite_toggle', id:+card.dataset.id}, fb, 'Favorite updated');
+    submitReview({action:'favorite_toggle', id:+card.dataset.id}, fb, 'Favorite updated', false, {reopenLb:false});
   });
 });
 document.querySelectorAll('.game-color').forEach(inp=>inp.addEventListener('change',e=>{
@@ -1151,6 +1236,29 @@ function setSortUI(active, pct, phase, startedAt){
 }
 function stopSortPolling(){ if(sortPoll){ clearInterval(sortPoll); sortPoll=null; } }
 function reloadFresh(){ location.href = location.pathname + '?t=' + Date.now(); }
+// ---- view preservation: a reload must not dump the user on All ----
+// Stash the active filter (raw fbtn value: a game, 'trimmed',
+// 'Favorites', 'Uploaded', 'Review', 'Trash', 'Playlist:<id>' or
+// 'All') plus scroll, and the open lightbox clip id when reopenLb.
+// Consumed at the end of the script on load (see restore block);
+// a stale/gone filter simply leaves the default All view.
+function preserveViewIntent(reopenLb){
+  try{
+    let lbId=null;
+    if(reopenLb){
+      const lbEl=document.getElementById('lightbox');
+      if(lbEl && lbEl.classList.contains('open') && current) lbId=current.dataset.id;
+    }
+    sessionStorage.setItem('cv_preserve_view', JSON.stringify({filter:game||'All', lb:lbId, scroll:window.scrollY||0}));
+  }catch(e){}
+}
+function reloadPreservingView(reopenLb){
+  preserveViewIntent(reopenLb);
+  reloadFresh();
+}
+function defaultReopenLbFor(payloads){
+  try{ return (payloads||[]).some(p=>!!p && (p.action==='favorite_toggle'||p.action==='playlist_add'||p.action==='playlist_remove')); }catch(e){ return false; }
+}
 async function pollSortJob(jobId){
   stopSortPolling();
   const tick=async()=>{
@@ -1163,7 +1271,7 @@ async function pollSortJob(jobId){
         stopSortPolling(); setSortUI(true, 100, 'Done', sj.started_at);
         const isRedescribe = String(jobId).startsWith('rjob');
         showToast(isRedescribe?'Redescribe finished — reloading…':'Sorting finished — reloading…', false, isRedescribe?8000:undefined);
-        setTimeout(()=>reloadFresh(), isRedescribe?4000:700);
+        setTimeout(()=>reloadPreservingView(true), isRedescribe?4000:700);
       } else if(sj.status==='failed'){
         stopSortPolling(); setSortUI(false, 0, '');
         sortBtn.disabled=false; refreshInboxLabel();
@@ -1247,7 +1355,7 @@ function pollForServerRestart(){
   let tries=0;
   const t=setInterval(async()=>{
     tries++;
-    try{ const r=await fetch('/api/update-status'); if(r.ok){ clearInterval(t); try{ sessionStorage.setItem('cv_just_updated', lastUpdate ? lastUpdate.latest_version : '1'); }catch(e){} reloadFresh(); } }catch(e){}
+    try{ const r=await fetch('/api/update-status'); if(r.ok){ clearInterval(t); try{ sessionStorage.setItem('cv_just_updated', lastUpdate ? lastUpdate.latest_version : '1'); }catch(e){} reloadPreservingView(false); } }catch(e){}
     if(tries>45){ clearInterval(t); showToast('Update started but the server did not come back within ~90 seconds. Check _update/update-apply.log, or relaunch via the Desktop shortcut.', true); }
   },2000);
 }
@@ -1375,6 +1483,7 @@ async function pollShare(clipId){
 }
 function openLb(card){
   current=card;
+  hideTrimSavingStill();
   if(trimMode) exitTrimMode();
   if(card.dataset.new==='1') markCategorySeen(card.dataset.game);
   vid.pause();
@@ -1408,7 +1517,7 @@ function openLb(card){
       chip.style.setProperty('--accent', pl.color||'#38bdf8');
       chip.textContent=(isOn?'✓ ':'+ ')+pl.name;
       chip.addEventListener('click',()=>{
-        submitReview({action: isOn?'playlist_remove':'playlist_add', id:+card.dataset.id, playlist_id:pl.id}, chip, 'Playlist updated');
+        submitReview({action: isOn?'playlist_remove':'playlist_add', id:+card.dataset.id, playlist_id:pl.id}, chip, 'Playlist updated', false, {reopenLb:true});
       });
       plWrap.appendChild(chip);
     });
@@ -1418,7 +1527,7 @@ function openLb(card){
   lb.classList.add('open');
   vid.play().catch(()=>{});
 }
-function closeLb(){ if(trimMode) exitTrimMode(); lb.classList.remove('open'); vid.pause(); vid.removeAttribute('src'); vid.load(); current=null; }
+function closeLb(){ hideTrimSavingStill(); if(trimMode) exitTrimMode(); lb.classList.remove('open'); vid.pause(); vid.removeAttribute('src'); vid.load(); current=null; }
 function step(d){
   const vis=visibleCards(); if(!vis.length) return;
   let i=vis.indexOf(current); if(i<0) i=0;
@@ -1440,29 +1549,29 @@ sendBtn.addEventListener('click',()=>{
   if(!current) return;
   const clipId=+current.dataset.id;
   releaseVideo();
-  setTimeout(()=>submitReview({action:'send_to_review', id:clipId, reason:'sent to review from website'}, sendBtn, 'Moved to review'), 300);
+  setTimeout(()=>submitReview({action:'send_to_review', id:clipId, reason:'sent to review from website'}, sendBtn, 'Moved to review', false, {reopenLb:false}), 300);
 });
 lbDelete.addEventListener('click',()=>{
   if(!current) return;
   if(!armConfirm(lbDelete,'Confirm delete?')) return;
   const card=current; closeLb();
   card.scrollIntoView({block:'center'});
-  setTimeout(()=>animateToTrash(card, ()=>submitReview({action:'delete', id:+card.dataset.id}, lbDelete, 'Moved to trash')),220);
+  setTimeout(()=>animateToTrash(card, ()=>submitReview({action:'delete', id:+card.dataset.id}, lbDelete, 'Moved to trash', false, {reopenLb:false})),220);
 });
 lbRestore.addEventListener('click',()=>{
   if(!current) return;
   const clipId=+current.dataset.id;
   releaseVideo();
-  setTimeout(()=>submitReview({action:'restore', id:clipId}, lbRestore, 'Restored'), 300);
+  setTimeout(()=>submitReview({action:'restore', id:clipId}, lbRestore, 'Restored', false, {reopenLb:false}), 300);
 });
 lbPurge.addEventListener('click',async ()=>{
   if(!current) return;
   const ok=await confirmModal('Permanently delete "'+current.dataset.title+'"? This cannot be undone.','Delete forever');
-  if(ok){ const clipId=+current.dataset.id; releaseVideo(); setTimeout(()=>submitReview({action:'purge', id:clipId}, lbPurge, 'Deleted forever'), 300); }
+  if(ok){ const clipId=+current.dataset.id; releaseVideo(); setTimeout(()=>submitReview({action:'purge', id:clipId}, lbPurge, 'Deleted forever', false, {reopenLb:false}), 300); }
 });
 lbFav.addEventListener('click',()=>{
   if(!current) return;
-  submitReview({action:'favorite_toggle', id:+current.dataset.id}, lbFav, 'Favorite updated');
+  submitReview({action:'favorite_toggle', id:+current.dataset.id}, lbFav, 'Favorite updated', false, {reopenLb:true});
 });
 lbShare.addEventListener('click',async ()=>{
   if(!current) return;
@@ -1492,7 +1601,91 @@ const lbActions=document.getElementById('lbActions'), trimPanel=document.getElem
       trimEndHandle=document.getElementById('trimEndHandle'), trimLabel=document.getElementById('trimRangeLabel'),
       trimCoarseEl=document.getElementById('trimCoarse'), trimPlayBtn=document.getElementById('trimPlay'),
       trimSaveBtn=document.getElementById('trimSave'), trimTrashChk=document.getElementById('trimTrashOriginal');
-let trimMode=false, trimDuration=0, trimKeyframes=[], trimCoarse=false, trimStart=null, trimEnd=null, trimDragging=null, trimPoll=null;
+const trimSavingStillEl=document.getElementById('trimSavingStill'), trimSavingLabelEl=document.getElementById('trimSavingLabel'),
+      trimPlaylistChipsEl=document.getElementById('trimPlaylistChips'),
+      trimNewPlaylistInput=document.getElementById('trimNewPlaylistName'),
+      trimCreatePlaylistBtn=document.getElementById('trimCreatePlaylistBtn');
+let trimMode=false, trimDuration=0, trimKeyframes=[], trimCoarse=false, trimStart=null, trimEnd=null, trimDragging=null, trimPoll=null, trimWasPlaying=false;
+let trimSelectedPlaylistIds=new Set(), trimNewPlaylistNames=[];
+function captureTrimStill(){
+  try{
+    if(vid.videoWidth && vid.readyState>=2){
+      const cv=document.createElement('canvas'); cv.width=vid.videoWidth; cv.height=vid.videoHeight;
+      const ctx=cv.getContext('2d'); ctx.drawImage(vid,0,0,cv.width,cv.height);
+      const url=cv.toDataURL('image/jpeg',0.85);
+      if(url && url.length>100) return url;
+    }
+  }catch(e){}
+  try{ if(vid.poster) return vid.poster; }catch(e){}
+  try{
+    const thumbImg=current? current.querySelector('.thumbwrap img') : null;
+    if(thumbImg && thumbImg.src) return thumbImg.src;
+  }catch(e){}
+  return '';
+}
+function showTrimSavingStill(){
+  const url=captureTrimStill();
+  if(url) trimSavingStillEl.src=url; else trimSavingStillEl.removeAttribute('src');
+  // Pin the stage's aspect ratio from the (still loaded) video before
+  // releaseVideo() collapses it, so the still covers the full stage
+  // instead of letterboxing into a short strip.
+  if(trimSavingStillEl.parentElement && vid.videoWidth && vid.videoHeight)
+    trimSavingStillEl.parentElement.style.aspectRatio=vid.videoWidth+' / '+vid.videoHeight;
+  trimSavingStillEl.hidden=false;
+  trimSavingLabelEl.hidden=false;
+}
+function hideTrimSavingStill(){
+  trimSavingStillEl.hidden=true;
+  trimSavingLabelEl.hidden=true;
+  trimSavingStillEl.removeAttribute('src');
+  if(trimSavingStillEl.parentElement) trimSavingStillEl.parentElement.style.aspectRatio='';
+}
+function renderTrimPlaylistChips(){
+  trimPlaylistChipsEl.innerHTML='';
+  PLAYLISTS_DATA.forEach(pl=>{
+    const chip=document.createElement('button');
+    chip.type='button';
+    const isOn=trimSelectedPlaylistIds.has(pl.id);
+    chip.className='chipbtn'+(isOn?' on':'');
+    chip.style.setProperty('--accent', pl.color||'#38bdf8');
+    chip.textContent=(isOn?'✓ ':'+ ')+pl.name;
+    chip.addEventListener('click',()=>{
+      if(trimSelectedPlaylistIds.has(pl.id)) trimSelectedPlaylistIds.delete(pl.id); else trimSelectedPlaylistIds.add(pl.id);
+      renderTrimPlaylistChips();
+    });
+    trimPlaylistChipsEl.appendChild(chip);
+  });
+  trimNewPlaylistNames.forEach(name=>{
+    const chip=document.createElement('button');
+    chip.type='button';
+    chip.className='chipbtn on';
+    chip.style.setProperty('--accent','#22c55e');
+    chip.textContent='✓ '+name;
+    chip.title='Pending new playlist - click to remove';
+    chip.addEventListener('click',()=>{
+      trimNewPlaylistNames=trimNewPlaylistNames.filter(n=>n!==name);
+      renderTrimPlaylistChips();
+    });
+    trimPlaylistChipsEl.appendChild(chip);
+  });
+}
+function hideTrimNewPlaylistInput(){ trimNewPlaylistInput.hidden=true; trimNewPlaylistInput.value=''; }
+function addTrimNewPlaylist(){
+  const name=(trimNewPlaylistInput.value||'').trim();
+  if(!name){ hideTrimNewPlaylistInput(); return; }
+  const key=name.toLowerCase();
+  if(PLAYLISTS_DATA.some(pl=>(pl.name||'').toLowerCase()===key) || trimNewPlaylistNames.some(n=>n.toLowerCase()===key)){
+    showToast('A playlist named "'+name+'" already exists.', true); return;
+  }
+  trimNewPlaylistNames.push(name);
+  hideTrimNewPlaylistInput();
+  renderTrimPlaylistChips();
+}
+trimCreatePlaylistBtn.addEventListener('click',()=>{
+  if(trimNewPlaylistInput.hidden){ trimNewPlaylistInput.hidden=false; trimNewPlaylistInput.focus(); return; }
+  addTrimNewPlaylist();
+});
+trimNewPlaylistInput.addEventListener('keydown',e=>{ if(e.key==='Enter'){ e.preventDefault(); addTrimNewPlaylist(); } });
 function trimClipId(){ const raw=current?current.dataset.id:''; return /^\\d+$/.test(raw)?+raw:raw; }
 function fmtTrimTime(s){
   s=Math.max(0,Math.round(s||0));
@@ -1505,7 +1698,12 @@ function trimDurText(sec){
 }
 function trimCandidates(isEnd){
   const c=trimKeyframes.slice();
-  if(isEnd && trimDuration>0 && c.indexOf(trimDuration)<0) c.push(trimDuration);
+  // Only offer the clip duration as an extra end candidate when real
+  // keyframes loaded. With no keyframes (e.g. ffprobe unavailable) the
+  // candidate list must stay empty so trimSnap passes the raw time
+  // through (the server snaps on save) - otherwise every end position
+  // would snap to the duration and the END handle could never move.
+  if(isEnd && c.length && trimDuration>0 && c.indexOf(trimDuration)<0) c.push(trimDuration);
   return c.sort((a,b)=>a-b);
 }
 function trimSnap(t,isEnd){
@@ -1567,10 +1765,22 @@ function trimTimeFromEvent(e){
 }
 trimTimeline.addEventListener('pointerdown',e=>{
   if(!trimMode) return;
-  if(e.target===trimStartHandle||e.target===trimEndHandle){
-    trimDragging = e.target===trimStartHandle? 'start' : 'end';
+  const t=trimTimeFromEvent(e);
+  if(e.target===trimPlayheadEl){
+    // Scrubbing the playhead seeks the preview only: it must never spawn
+    // or move the start/end handles. Pause during the drag so the
+    // preview-loop/seek in timeupdate cannot fight the pointer, and
+    // resume on release if it was playing.
+    trimDragging='play';
+    trimWasPlaying=!vid.paused;
+    if(trimWasPlaying) vid.pause();
+    vid.currentTime=t;
+    updateTrimPlayhead();
+  } else if(e.target===trimStartHandle||e.target===trimEndHandle){
+    const which = e.target===trimStartHandle? 'start' : 'end';
+    trimDragging=which;
+    if(which==='start') trimSetStart(t); else trimSetEnd(t);
   } else {
-    const t=trimTimeFromEvent(e);
     if(trimStart===null){ trimSetStart(t); }
     else if(trimEnd===null){ trimSetEnd(t); }
     else {
@@ -1584,17 +1794,20 @@ trimTimeline.addEventListener('pointerdown',e=>{
 trimTimeline.addEventListener('pointermove',e=>{
   if(!trimMode||!trimDragging) return;
   const t=trimTimeFromEvent(e);
-  if(trimDragging==='start') trimSetStart(t); else trimSetEnd(t);
+  if(trimDragging==='play'){ vid.currentTime=t; updateTrimPlayhead(); }
+  else if(trimDragging==='start') trimSetStart(t); else trimSetEnd(t);
 });
-trimTimeline.addEventListener('pointerup',()=>{ trimDragging=null; });
-trimTimeline.addEventListener('pointercancel',()=>{ trimDragging=null; });
+trimTimeline.addEventListener('pointerup',()=>{
+  if(trimDragging==='play' && trimWasPlaying){ trimWasPlaying=false; vid.play().catch(()=>{}); }
+  else trimWasPlaying=false;
+  trimDragging=null;
+});
+trimTimeline.addEventListener('pointercancel',()=>{ trimWasPlaying=false; trimDragging=null; });
 trimTimeline.addEventListener('keydown',e=>{
   if(e.key===' '){ e.preventDefault(); trimPlayBtn.click(); }
   else if(e.key==='ArrowLeft'){ e.preventDefault(); vid.currentTime=Math.max(0,(vid.currentTime||0)-5); }
   else if(e.key==='ArrowRight'){ e.preventDefault(); vid.currentTime=Math.min(trimDuration||vid.duration||0,(vid.currentTime||0)+5); }
 });
-document.getElementById('trimSetStart').addEventListener('click',()=>{ if(trimMode) trimSetStart(vid.currentTime||0); });
-document.getElementById('trimSetEnd').addEventListener('click',()=>{ if(trimMode) trimSetEnd(vid.currentTime||0); });
 trimPlayBtn.addEventListener('click',()=>{
   if(vid.paused){
     if(trimStart!==null && (vid.currentTime<trimStart || (trimEnd!==null&&vid.currentTime>=trimEnd))) vid.currentTime=trimStart;
@@ -1614,7 +1827,7 @@ vid.addEventListener('timeupdate',()=>{
 });
 async function enterTrimMode(){
   if(!current || current.dataset.status==='trashed') return;
-  trimMode=true; trimStart=null; trimEnd=null; trimDragging=null; trimKeyframes=[]; trimCoarse=false;
+  trimMode=true; trimStart=null; trimEnd=null; trimDragging=null; trimWasPlaying=false; trimKeyframes=[]; trimCoarse=false;
   trimDuration=+current.dataset.duration||vid.duration||0;
   ['lbtitle','lbmeta','lbdesc'].forEach(id=>{ document.getElementById(id).style.display='none'; });
   document.getElementById('lbPlaylists').style.display='none';
@@ -1625,6 +1838,8 @@ async function enterTrimMode(){
   trimPanel.hidden=false;
   vid.controls=false;
   trimTrashChk.checked=false;
+  trimSelectedPlaylistIds=new Set(); trimNewPlaylistNames=[]; trimNewPlaylistInput.value=''; trimNewPlaylistInput.hidden=true;
+  renderTrimPlaylistChips();
   trimCoarseEl.textContent='';
   trimLabel.textContent='Loading keyframes…';
   renderTrim();
@@ -1647,9 +1862,10 @@ async function enterTrimMode(){
   }
 }
 function exitTrimMode(){
+  hideTrimSavingStill();
   trimPanel.hidden=true;
   if(!trimMode) return;
-  trimMode=false; trimDragging=null;
+  trimMode=false; trimDragging=null; trimWasPlaying=false;
   vid.controls=true;
   ['lbtitle','lbmeta','lbdesc'].forEach(id=>{ document.getElementById(id).style.display=''; });
   const plWrap=document.getElementById('lbPlaylists');
@@ -1672,11 +1888,25 @@ async function pollTrimJob(jobId){
         if(trimPoll){ clearInterval(trimPoll); trimPoll=null; }
         setSortUI(false,0,'');
         const res=job.result||{};
-        showToast('Trimmed copy saved'+(res.filename?': '+res.filename:''), false, 6000);
+        const plNames=Array.isArray(res.playlist_names)?res.playlist_names:[];
+        const plIds=(Array.isArray(res.playlist_ids)&&res.playlist_ids.length)?res.playlist_ids:(res.playlist_id?[res.playlist_id]:[]);
+        const plTxt=plNames.length? (' Added to playlist'+(plNames.length>1?'s':'')+': '+plNames.join(', ')+'.') : '';
+        // Land on the destination after reload, never All: first
+        // playlist when any were selected/created, else Trimmed.
+        // Stash BEFORE reloadFresh(); failures above never stash.
+        const landFilter=plIds.length? ('playlist:'+plIds[0]) : 'trimmed';
+        try{ sessionStorage.setItem('cv_land_filter', landFilter); sessionStorage.removeItem('cv_preserve_view'); }catch(e){}
+        const destTxt=plIds.length? (' — in '+(plNames[0]||'playlist')) : ' — in Trimmed';
+        // Keep the saving still up until reloadFresh() replaces the page:
+        // hiding it here would flash the released (black) player again.
+        showToast('Trimmed copy saved'+(res.filename?': '+res.filename:'')+plTxt+destTxt, false, 6000);
         setTimeout(()=>reloadFresh(),700);
       } else if(job.status==='failed'){
         if(trimPoll){ clearInterval(trimPoll); trimPoll=null; }
         setSortUI(false,0,'');
+        hideTrimSavingStill();
+        vid.style.display=''; fb.style.display='none';
+        if(current){ vid.src=mediaUrl(current.dataset.video); }
         trimSaveBtn.disabled=false; trimSaveBtn.textContent='Save copy';
         showToast('Trim failed: '+(job.error||'unknown error')+' — the original clip is untouched.', true);
       } else {
@@ -1694,17 +1924,24 @@ trimSaveBtn.addEventListener('click',async ()=>{
     return;
   }
   const clipId=trimClipId(), s=trimStart, e2=trimEnd, trash=trimTrashChk.checked;
+  const playlistIds=[...trimSelectedPlaylistIds], newPlaylistNames=trimNewPlaylistNames.slice();
   trimSaveBtn.disabled=true; trimSaveBtn.textContent='Trimming…';
+  // Capture the frozen frame BEFORE releasing the video (the release
+  // below is the lock-safety step and must stay): the still covers the
+  // black stage while the job runs, until reload on success.
+  showTrimSavingStill();
   releaseVideo();
   setTimeout(async()=>{
     try{
-      const r=await fetch('/api/trim',{method:'POST',headers:{'Content-Type':'application/json','X-ClipVault-Token':SESSION_TOKEN},body:JSON.stringify({id:clipId,start:s,end:e2,trash_original:trash})});
+      const r=await fetch('/api/trim',{method:'POST',headers:{'Content-Type':'application/json','X-ClipVault-Token':SESSION_TOKEN},body:JSON.stringify({id:clipId,start:s,end:e2,trash_original:trash,playlist_ids:playlistIds,new_playlist_names:newPlaylistNames})});
       const j=await r.json().catch(()=>({ok:false,message:'bad response (HTTP '+r.status+')'}));
       if(!j.ok) throw new Error(j.message||j.error||('HTTP '+r.status));
       showToast(j.message||'Trimming started…');
       if(j.job_id) pollTrimJob(j.job_id);
     }catch(err){
       trimSaveBtn.disabled=false; trimSaveBtn.textContent='Save copy';
+      hideTrimSavingStill();
+      vid.style.display=''; fb.style.display='none';
       if(current){ vid.src=mediaUrl(current.dataset.video); }
       showToast('Could not trim: '+err.message+' — the original clip is untouched.', true);
     }
@@ -1728,6 +1965,26 @@ document.addEventListener('keydown',e=>{
   if(e.key==='/' && document.activeElement!==searchEl){ e.preventDefault(); searchEl.focus(); }
   if(e.key==='Escape' && document.activeElement===searchEl){ searchEl.value=''; q=''; apply(); searchEl.blur(); }
 });
+// ---- view preservation restore (last: lightbox machinery is defined) ----
+// Trim landing already applied (and cleared this intent) above; when it
+// did not run, restore the preserved filter/scroll and reopen the
+// lightbox on the same clip when it still exists.
+try{
+  if(!trimLandingApplied){
+    const rawPreserve=sessionStorage.getItem('cv_preserve_view');
+    if(rawPreserve){
+      sessionStorage.removeItem('cv_preserve_view');
+      const preserveIntent=JSON.parse(rawPreserve);
+      const filterVal=preserveIntent && preserveIntent.filter;
+      if(filterVal && filterVal!=='All') applyLandingFilter(filterVal);
+      if(preserveIntent && preserveIntent.scroll) window.scrollTo(0, preserveIntent.scroll);
+      if(preserveIntent && preserveIntent.lb){
+        const lbCard=cards.find(c=>c.dataset.id===String(preserveIntent.lb));
+        if(lbCard) openLb(lbCard);
+      }
+    }
+  }
+}catch(e){}
 </script></body></html>
 """
 

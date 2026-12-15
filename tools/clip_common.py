@@ -1,5 +1,5 @@
 """Shared routing helpers for the clip-library tools."""
-import json, os, re, shutil, statistics, time
+import glob, json, os, re, shutil, statistics, time
 from pathlib import Path
 
 PROJECT = Path(__file__).resolve().parent.parent  # repo root (e.g. <repo>)
@@ -8,7 +8,74 @@ LIBRARY = Path(os.environ.get("CLIPVAULT_LIBRARY") or (_sibling if _sibling.is_d
 ROOT = LIBRARY  # media library root (legacy alias used for clip paths)
 TOOLS = PROJECT/"tools"
 
-VERSION = "1.4.1"
+VERSION = "1.4.2"
+
+
+def find_tool(name, project=None, localappdata=None, home=None):
+    """Locate an external tool (ffmpeg/ffprobe) without trusting PATH alone.
+
+    A server launched from the desktop shortcut inherits the environment
+    block of whatever launched it (e.g. a long-running Explorer), which
+    can predate the PATH entry winget added for Gyan.FFmpeg - so PATH must
+    not be the only place we look. Search order: PATH, tools bundled with
+    this project, WinGet Links, WinGet packages and other known install
+    dirs, then CapCut (incl. recursive) and JianyingPro installs.
+    `project`/`localappdata`/`home` are overridable for tests.
+    Raises RuntimeError with an actionable message when nothing is found.
+    """
+    exe = f"{name}.exe" if os.name == "nt" and not name.lower().endswith(".exe") else name
+    w = shutil.which(name)
+    if w:
+        return w
+    proj = Path(project) if project else PROJECT
+    lad = Path(localappdata) if localappdata else Path(os.environ.get("LOCALAPPDATA") or (Path.home() / "AppData/Local"))
+    home_p = Path(home) if home else Path.home()
+    program_files = [Path(os.environ.get("ProgramFiles") or r"C:\Program Files"),
+                     Path(os.environ.get("ProgramW6432") or r"C:\Program Files"),
+                     Path(r"C:\Program Files (x86)")]
+    dirs = []
+    # Bundled with the project (portable installs that ship their own tools).
+    for base in (proj / "tools" / "ffmpeg" / "bin", proj / "tools" / "ffmpeg",
+                 proj / "ffmpeg" / "bin", proj / "ffmpeg",
+                 proj / "_tools" / "ffmpeg" / "bin", proj / "_tools" / "ffmpeg",
+                 proj / "tools", proj / "_tools"):
+        dirs.append(base / exe)
+    # WinGet shims and packages (Gyan.FFmpeg installs under Packages\...\bin
+    # and only reliably reaches PATH entries of *new* process lineages).
+    dirs.append(lad / "Microsoft/WinGet/Links" / exe)
+    for pat in (str(lad / "Microsoft/WinGet/Packages" / "*" / "*" / "bin" / exe),
+                str(lad / "Microsoft/WinGet/Packages" / "*" / "*" / exe),
+                str(lad / "Microsoft/WinGet/Packages" / "*" / exe)):
+        dirs.extend(Path(p) for p in sorted(glob.glob(pat), reverse=True))
+    # Other known install locations.
+    for pf in program_files:
+        dirs.append(pf / "ffmpeg/bin" / exe)
+    dirs.append(lad / "Programs/ffmpeg/bin" / exe)
+    dirs.append(home_p / "scoop/apps/ffmpeg/current/bin" / exe)
+    dirs.append(home_p / "scoop/shims" / exe)
+    dirs.append(Path(r"C:\ProgramData\chocolatey\bin") / exe)
+    # CapCut (and its Chinese sibling JianyingPro): version folders directly
+    # under Apps, plus a recursive pass in case the binary sits deeper.
+    for root_name in ("CapCut", "JianyingPro"):
+        apps = lad / root_name / "Apps"
+        dirs.extend(Path(p) for p in sorted(glob.glob(str(apps / "*" / exe)), reverse=True))
+        dirs.extend(Path(p) for p in sorted(glob.glob(str(apps / "**" / exe), recursive=True), reverse=True))
+    seen = set()
+    for cand in dirs:
+        key = str(cand).lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        try:
+            if cand.is_file():
+                return str(cand)
+        except OSError:
+            continue
+    raise RuntimeError(
+        f"{name} not found (searched PATH, bundled tools/ffmpeg, WinGet, "
+        f"known install dirs and CapCut Apps) - install ffmpeg via winget "
+        f"(winget install Gyan.FFmpeg) or put {exe} on PATH, then restart "
+        f"the Clip Vault server")
 
 
 def parse_version(text):
@@ -301,6 +368,21 @@ def move_file(src, dest):
 
 def fingerprint(size, duration):
     return f"{size}:{round(duration)}"
+
+def is_trimmed_record(rec):
+    """True when a library record is a trimmed copy: the explicit
+    `trimmed` flag stamped by trim.do_trim, or legacy detection for
+    beta-era copies made before the flag (source contains
+    '+trimmed-' or slug ends with '-trimmed')."""
+    if not isinstance(rec, dict):
+        return False
+    if rec.get("trimmed"):
+        return True
+    if "+trimmed-" in str(rec.get("source") or ""):
+        return True
+    if str(rec.get("slug") or "").endswith("-trimmed"):
+        return True
+    return False
 
 def sanitize_text(s):
     """Normalize free text to plain ASCII so it displays correctly everywhere
