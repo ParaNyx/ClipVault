@@ -19,7 +19,7 @@
 ## Screenshots
 
 <p align="center">
-  <img src="docs/demo.gif" alt="Clip Vault demo: browsing a demo collection, scrolling through game sections, and opening a clip in the lightbox" width="100%">
+  <img src="docs/demo.gif" alt="Clip Vault demo: browsing a real library, scrolling through game sections, and opening a clip in the lightbox" width="100%">
 </p>
 
 <p align="center">
@@ -27,7 +27,7 @@
   <img src="docs/screenshots/lightbox.png" alt="Clip Vault lightbox playing a clip with description, favorite and share actions" width="49%">
 </p>
 
-<p align="center"><sub>Demo collection with synthetic clips. Your real clips never leave your PC - the site only runs on 127.0.0.1.</sub></p>
+<p align="center"><sub>Real library captures (shared with permission). Your real clips never leave your PC - the site only runs on 127.0.0.1.</sub></p>
 
 ## Clip Vault in 20 seconds
 
