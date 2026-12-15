@@ -40,6 +40,17 @@ class TestUiDeslop(unittest.TestCase):
         self.assertNotIn("_tools/runs/", self.text)
         self.assertIn("tools/runs/website-sort-", self.text)
 
+    def test_native_select_popup_is_dark(self):
+        # color-scheme:dark on :root makes the native options popup (the
+        # top-bar sort <select> and the review-panel <select>s) render
+        # dark instead of the default light popup; the explicit option
+        # rule covers browsers that take option colors from CSS. The
+        # closed sort select styling is unchanged.
+        root_rule = self.text.split(":root{", 1)[1].split("}", 1)[0]
+        self.assertIn("color-scheme:dark", root_rule)
+        self.assertIn("option{background:var(--panel2);color:var(--txt)}", self.text)
+        self.assertIn("#sort{background:rgba(255,255,255,.04);color:var(--txt);", self.text)
+
     def test_tabular_nums_on_dynamic_counts(self):
         self.assertIn("#viscount{color:var(--dim);font-size:13px;margin-left:auto;font-variant-numeric:tabular-nums}", self.text)
 

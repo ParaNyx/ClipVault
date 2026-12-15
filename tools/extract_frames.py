@@ -7,22 +7,23 @@ Writes into the workdir: meta.json, per-clip frames cNNN_<pct>.jpg and
 contact sheets sheet_*.jpg (5 clips per sheet). Prints WORKDIR=<path> last.
 Files modified within --min-age-sec are skipped (still being written by OBS).
 """
-import argparse, json, re, shutil, subprocess, glob, sys, time
+import argparse, json, re, subprocess, sys, time
 from pathlib import Path
 from datetime import datetime
 from concurrent.futures import ThreadPoolExecutor
 from PIL import Image, ImageDraw, ImageFont
 
-from clip_common import LIBRARY as ROOT, pick_audio_peaks
+from clip_common import LIBRARY as ROOT, find_tool as _shared_find_tool, pick_audio_peaks
 EXTS = {".mkv", ".mp4", ".mov", ".avi", ".webm", ".m4v", ".ts", ".mts"}
 PCTS = [8, 35, 60, 87]
 
 def find_tool(name):
-    w = shutil.which(name)
-    if w: return w
-    cands = sorted(glob.glob(str(Path.home() / "AppData/Local/CapCut/Apps" / "*" / f"{name}.exe")), reverse=True)
-    if cands: return cands[0]
-    raise SystemExit(f"{name} not found (PATH or CapCut Apps)")
+    # Shared locator (PATH -> bundled -> WinGet -> known dirs -> CapCut);
+    # keep this module's historical import-time SystemExit behaviour.
+    try:
+        return _shared_find_tool(name)
+    except RuntimeError as e:
+        raise SystemExit(str(e))
 
 FFMPEG = find_tool("ffmpeg")
 FFPROBE = find_tool("ffprobe")

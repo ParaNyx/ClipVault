@@ -11,14 +11,15 @@ get_trim_info() so the UI can say so honestly.
 Used by serve_index.py (POST /api/trim, GET /api/trim-keyframes):
   python trim.py --id 42 --start 12 --end 47 [--trash-original]
 """
-import argparse, copy, json, math, os, re, shutil, subprocess, sys, tempfile
+import argparse, copy, json, math, os, re, subprocess, sys, tempfile
 from collections import deque
 from pathlib import Path
 from datetime import datetime
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from clip_common import (LIBRARY, PROJECT, atomic_write_json, contained_path,  # noqa: E402
-                         fingerprint, move_file, sanitize_text, unique_dest)
+                         find_tool, fingerprint, move_file, sanitize_text, unique_dest,
+                         write_last_sort)
 
 ROOT = LIBRARY
 TOOLS = PROJECT / "tools"
@@ -29,17 +30,6 @@ COARSE_GAP_SEC = 5.0
 # Stream copy at exact keyframes should land within a packet or two of the
 # requested length; anything beyond this means the copy is not what was asked.
 DURATION_TOLERANCE_SEC = 2.5
-
-
-def find_tool(name):
-    w = shutil.which(name)
-    if w:
-        return w
-    import glob
-    cands = sorted(glob.glob(str(Path.home() / "AppData/Local/CapCut/Apps" / "*" / f"{name}.exe")), reverse=True)
-    if cands:
-        return cands[0]
-    raise RuntimeError(f"{name} not found (PATH or CapCut Apps)")
 
 
 def probe_media(path):
@@ -156,6 +146,91 @@ def _find_clip(lib, clip_id):
     return None
 
 
+def _find_playlist(lib, playlist_id):
+    """Playlist record matching str(id), or None."""
+    if playlist_id is None or playlist_id == "" or isinstance(playlist_id, bool):
+        return None
+    for pl in lib.get("playlists", []) or []:
+        if isinstance(pl, dict) and str(pl.get("id")) == str(playlist_id):
+            return pl
+    return None
+
+
+def _normalize_playlist_ids(playlist_id=None, playlist_ids=None):
+    """Dedupe (by str) an optional id list; a lone `playlist_id` is kept
+    as a backward-compatible alias. Empty entries mean 'not selected'."""
+    if playlist_ids is not None:
+        raw = playlist_ids
+    elif playlist_id is not None:
+        raw = [playlist_id]
+    else:
+        return []
+    if isinstance(raw, (str, int)) and not isinstance(raw, bool):
+        raw = [raw]
+    if not isinstance(raw, (list, tuple)):
+        raise ValueError("playlist_ids must be a list of playlist ids")
+    out, seen = [], set()
+    for pid in raw:
+        if pid is None or pid == "":
+            continue
+        if isinstance(pid, bool) or not isinstance(pid, (str, int)):
+            raise ValueError("playlist_ids must be a list of playlist ids")
+        if str(pid) in seen:
+            continue
+        seen.add(str(pid))
+        out.append(pid)
+    return out
+
+
+def _normalize_new_playlist_names(new_playlist_names):
+    """Trim/sanitize pending new-playlist names (mirroring
+    apply_review's playlist_create rules). Raises ValueError plain."""
+    if new_playlist_names is None:
+        return []
+    raw = [new_playlist_names] if isinstance(new_playlist_names, str) else new_playlist_names
+    if not isinstance(raw, (list, tuple)):
+        raise ValueError("new_playlist_names must be a list of playlist names")
+    out = []
+    for n in raw:
+        if not isinstance(n, str):
+            raise ValueError("new playlist name must be text")
+        name = sanitize_text(n.strip())[:60]
+        if not (1 <= len(name) <= 60):
+            raise ValueError("new playlist name must not be empty")
+        if any(ord(ch) < 32 or ch in "<>" for ch in name):
+            raise ValueError(f"invalid new playlist name: {name!r}")
+        out.append(name)
+    return out
+
+
+def validate_playlists(lib, playlist_ids=None, new_playlist_names=None, playlist_id=None):
+    """Synchronous validation BEFORE any file/ffmpeg work: every
+    selected playlist id must exist (str match), and every pending new
+    name must be non-empty and not duplicate an existing playlist name
+    (case-insensitive) or another pending name. Returns (existing
+    playlist records in selection order, normalized new names).
+    Raises ValueError with a plain message; touches nothing."""
+    ids = _normalize_playlist_ids(playlist_id=playlist_id, playlist_ids=playlist_ids)
+    recs = []
+    for pid in ids:
+        rec = _find_playlist(lib, pid)
+        if rec is None:
+            raise ValueError(f"no such playlist id {pid}")
+        recs.append(rec)
+    names = _normalize_new_playlist_names(new_playlist_names)
+    existing = {str(p.get("name") or "").strip().casefold()
+                for p in (lib.get("playlists", []) or []) if isinstance(p, dict)}
+    seen = set()
+    for name in names:
+        key = name.casefold()
+        if key in existing:
+            raise ValueError(f"playlist already exists: {name!r}")
+        if key in seen:
+            raise ValueError(f"duplicate new playlist name: {name!r}")
+        seen.add(key)
+    return recs, names
+
+
 def _next_id(lib):
     """Next clip id in the library's existing style: ints stay ints
     (max + 1); string-id libraries (e.g. c001, c002) get the next
@@ -258,10 +333,14 @@ def _slug_for_trim(rec, src):
     return base if base.endswith("-trimmed") else base + "-trimmed"
 
 
-def do_trim(clip_id, start, end, trash_original=False, progress_cb=None, rebuild=True):
+def do_trim(clip_id, start, end, trash_original=False, progress_cb=None, rebuild=True,
+            playlist_id=None, playlist_ids=None, new_playlist_names=None):
     """Cut a verified copy of a clip, register it, optionally trash the
-    original. Any failure before the library write leaves the original file
-    and record untouched (the trimmed temp/final file is rolled back)."""
+    original, and optionally add the copy to selected playlists (creating
+    any pending new playlists in the same atomic library write - never a
+    separate create, so a failed trim leaves no orphan empty playlist).
+    Any failure before the library write leaves the original file and
+    record untouched (the trimmed temp/final file is rolled back)."""
     def cb(pct, phase):
         if progress_cb:
             progress_cb(pct, phase)
@@ -270,6 +349,12 @@ def do_trim(clip_id, start, end, trash_original=False, progress_cb=None, rebuild
     rec = _find_clip(lib, clip_id)
     if rec is None:
         raise ValueError(f"no such clip id {clip_id}")
+    # Validate playlists during this synchronous phase, before any
+    # ffmpeg/file work: unknown id / duplicate or empty new name is a
+    # plain error and nothing (file, library, original) is touched.
+    playlist_recs, new_names = validate_playlists(
+        lib, playlist_ids=playlist_ids, new_playlist_names=new_playlist_names,
+        playlist_id=playlist_id)
     if rec.get("status") == "trashed":
         raise ValueError("clip is in trash - restore it before trimming")
     src = _clip_src(rec)
@@ -310,6 +395,7 @@ def do_trim(clip_id, start, end, trash_original=False, progress_cb=None, rebuild
     orig_rel = rec.get("rel_path")
     orig_status = rec.get("status", "sorted")
     trashed_dest = None
+    applied_playlists = []
     try:
         if trash_original:
             cb(92, "Moving original to trash\u2026")
@@ -327,11 +413,33 @@ def do_trim(clip_id, start, end, trash_original=False, progress_cb=None, rebuild
             "duration": duration,
             "fingerprint": fingerprint(size, duration),
             "status": orig_status,
+            "trimmed": True,
+            "trimmed_from": rec.get("id"),
             "source": sanitize_text(f"{rec.get('source', '')} +trimmed-{stamp:%Y%m%d-%H%M%S}").strip(),
         })
         for k in ("shares", "pre_trash_status", "trashed_from", "trashed_at"):
             new_rec.pop(k, None)
         lib.setdefault("clips", []).append(new_rec)
+        # Playlists, in the SAME single atomic write as the copy
+        # registration (and any trash-original mutation below): add the
+        # new id to every selected playlist (no duplicate memberships),
+        # then create pending new playlists already containing the copy.
+        pls = lib.setdefault("playlists", [])
+        for pl in playlist_recs:
+            clip_ids = pl.setdefault("clip_ids", []) or []
+            pl["clip_ids"] = clip_ids
+            if not any(str(cid) == str(new_rec["id"]) for cid in clip_ids):
+                clip_ids.append(new_rec["id"])
+            applied_playlists.append({"id": pl.get("id"), "name": pl.get("name")})
+        for name in new_names:
+            pid = f"pl-{int(datetime.now().timestamp() * 1000)}"
+            while any(isinstance(p, dict) and str(p.get("id")) == pid for p in pls):
+                pid += "x"
+            new_pl = {"id": pid, "name": name, "kind": "custom",
+                      "clip_ids": [new_rec["id"]], "color": None,
+                      "created": datetime.now().isoformat(timespec="seconds")}
+            pls.append(new_pl)
+            applied_playlists.append({"id": pid, "name": name})
         if trash_original:
             rec["pre_trash_status"] = orig_status
             rec["trashed_from"] = orig_rel
@@ -354,6 +462,12 @@ def do_trim(clip_id, start, end, trash_original=False, progress_cb=None, rebuild
                 pass
         raise
 
+    # Registration has succeeded (atomic library write above): badge the
+    # copy NEW exactly like a freshly sorted clip, before the rebuild
+    # that follows reads last-sort.json. Failure/rollback paths above
+    # never reach here, so no stale entry can point at a missing copy.
+    write_last_sort([new_rec["id"]], "trimmed copy")
+
     if rebuild:
         cb(97, "Rebuilding index\u2026")
         proc = subprocess.run([sys.executable, str(TOOLS / "build_index.py")],
@@ -361,11 +475,21 @@ def do_trim(clip_id, start, end, trash_original=False, progress_cb=None, rebuild
         if proc.returncode != 0:
             raise RuntimeError(f"index rebuild failed: {(proc.stderr or '')[-400:]}")
     cb(100, "Done")
-    return {"ok": True, "clip_id": rec.get("id"), "new_id": new_rec["id"],
-            "filename": dest.name, "rel_path": new_rec["rel_path"],
-            "start": snapped_start, "end": snapped_end,
-            "duration": out_info["duration"], "codec": out_info["codec"],
-            "size": dest.stat().st_size, "trashed_original": bool(trash_original)}
+    result = {"ok": True, "clip_id": rec.get("id"), "new_id": new_rec["id"],
+              "filename": dest.name, "rel_path": new_rec["rel_path"],
+              "start": snapped_start, "end": snapped_end,
+              "duration": out_info["duration"], "codec": out_info["codec"],
+              "size": dest.stat().st_size, "trashed_original": bool(trash_original)}
+    # Ordered playlist ids/names always ride along (existing selections
+    # in user order, then newly created playlists in creation order -
+    # the order applied_playlists was built in above); empty when none.
+    result["playlist_ids"] = [p["id"] for p in applied_playlists]
+    result["playlist_names"] = [p["name"] for p in applied_playlists]
+    if applied_playlists:
+        result["playlists"] = applied_playlists
+        result["playlist_id"] = applied_playlists[0]["id"]
+        result["playlist_name"] = applied_playlists[0]["name"]
+    return result
 
 
 def main():
@@ -374,6 +498,9 @@ def main():
     ap.add_argument("--start", type=float, required=True)
     ap.add_argument("--end", type=float, required=True)
     ap.add_argument("--trash-original", action="store_true")
+    ap.add_argument("--playlist-id", default=None, help="also add the trimmed copy to this playlist id")
+    ap.add_argument("--playlist-ids", default=None, help="comma-separated playlist ids to also add the trimmed copy to")
+    ap.add_argument("--new-playlist-name", action="append", default=None, help="create this playlist (with the trimmed copy in it) in the same library write; repeatable")
 
     def cb(pct, phase):
         print(f"[{pct}%] {phase}", file=sys.stderr, flush=True)
@@ -382,7 +509,10 @@ def main():
     clip_id = int(args.id) if re.fullmatch(r"-?\d+", args.id or "") else args.id
     try:
         result = do_trim(clip_id, args.start, args.end,
-                         trash_original=args.trash_original, progress_cb=cb)
+                         trash_original=args.trash_original, progress_cb=cb,
+                         playlist_id=args.playlist_id,
+                         playlist_ids=([p for p in args.playlist_ids.split(",") if p] if args.playlist_ids else None),
+                         new_playlist_names=args.new_playlist_name)
     except (ValueError, RuntimeError) as e:
         print(f"trim failed: {e}", file=sys.stderr)
         return 1
