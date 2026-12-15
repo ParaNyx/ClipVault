@@ -8,7 +8,7 @@ LIBRARY = Path(os.environ.get("CLIPVAULT_LIBRARY") or (_sibling if _sibling.is_d
 ROOT = LIBRARY  # media library root (legacy alias used for clip paths)
 TOOLS = PROJECT/"tools"
 
-VERSION = "1.4.0"
+VERSION = "1.4.1"
 
 
 def parse_version(text):
@@ -137,6 +137,40 @@ def release_whats_new(body, limit=1200):
         cut = text.rfind("\n", 0, limit)
         text = text[:cut if cut > 0 else limit].rstrip() + "…"
     return text.strip()
+
+
+def group_release_notes(releases, current_version=VERSION, latest_version=None,
+                        per_group_limit=600, max_groups=15):
+    """Group intervening stable release notes by version for a multi-version
+    jump (current -> latest). Returns [{version, notes}, ...] in ascending
+    version order, including only releases newer than `current_version` and
+    not newer than `latest_version` (when given). Drafts, prereleases,
+    unparseable tags, duplicates and empty notes are skipped. When more
+    than `max_groups` qualify, only the most recent ones are kept.
+    """
+    picked, seen = [], set()
+    for rel in releases or []:
+        if not isinstance(rel, dict) or rel.get("draft") or rel.get("prerelease"):
+            continue
+        tag = str(rel.get("tag_name") or "").strip()
+        version = tag[1:] if tag[:1] in ("v", "V") else tag
+        parsed = parse_version(version)
+        if parsed is None or version.lower() in seen:
+            continue
+        seen.add(version.lower())
+        if not is_newer_version(version, current_version):
+            continue
+        if latest_version and is_newer_version(version, latest_version):
+            continue
+        notes = release_whats_new(rel.get("body") or "", limit=per_group_limit)
+        if notes:
+            picked.append((parsed, version, notes))
+    if not picked:
+        return []
+    width = max(len(p) for p, _, _ in picked)
+    picked.sort(key=lambda item: item[0] + (0,) * (width - len(item[0])))
+    picked = picked[-max_groups:]
+    return [{"version": version, "notes": notes} for _, version, notes in picked]
 
 
 def atomic_write_json(path, data):

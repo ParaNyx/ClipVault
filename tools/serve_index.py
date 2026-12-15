@@ -28,10 +28,11 @@ VIDEO_EXTS = {".mkv", ".mp4", ".mov", ".avi", ".webm", ".m4v", ".ts", ".mts"}
 MIN_AGE_SEC = 10
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from clip_common import LIBRARY, VERSION, contained_path, is_newer_version, parse_sha256sums, pick_release_asset, release_whats_new, safe_github_url  # noqa: E402
+from clip_common import LIBRARY, VERSION, contained_path, group_release_notes, is_newer_version, parse_sha256sums, pick_release_asset, release_whats_new, safe_github_url  # noqa: E402
 import apply_update as update_mod  # noqa: E402
 import apply_review  # noqa: E402
 import share as share_mod  # noqa: E402
+import trim as trim_mod  # noqa: E402
 
 INBOX = LIBRARY/"_inbox"
 SORT_PROMPT = (f"Process new clips in {INBOX} by following "
@@ -71,7 +72,8 @@ UPDATE_CACHE_LOCK = threading.Lock()
 UPDATE_LOCK = threading.Lock()
 UPDATE_TTL_SEC = 24 * 3600
 SESSION_TOKEN = secrets.token_urlsafe(32)
-SENSITIVE_GET_PATHS = {"/api/sort-status", "/api/current-job", "/api/current-share", "/api/share-status"}
+SENSITIVE_GET_PATHS = {"/api/sort-status", "/api/current-job", "/api/current-share", "/api/share-status",
+                       "/api/trim-keyframes", "/api/trim-status"}
 MAX_POST_BODY = 1_000_000
 
 
@@ -214,6 +216,7 @@ def fetch_latest_release(force=False):
     result = {"ok": True, "current_version": VERSION, "update_available": False,
               "latest_version": None, "release_url": None, "asset_url": None,
               "asset_name": None, "asset_size": None, "published_at": None, "checksum_url": None, "whats_new": None,
+              "whats_new_groups": None,
               "checked_at": int(now)}
     try:
         req = urllib.request.Request(
@@ -243,6 +246,24 @@ def fetch_latest_release(force=False):
             result["checksum_url"] = safe_github_url(a.get("browser_download_url"))
             break
     result["update_available"] = is_newer_version(tag, VERSION)
+    if result["update_available"]:
+        # Multi-version jump: also fetch the intervening stable releases so
+        # the UI can group notes under version headings instead of showing
+        # only the latest release's bullets. Any failure here degrades to
+        # the single-release whats_new above.
+        try:
+            req = urllib.request.Request(
+                f"https://api.github.com/repos/{UPDATE_REPO}/releases?per_page=30",
+                headers={"User-Agent": f"ClipVault-Updater/{VERSION}",
+                         "Accept": "application/vnd.github+json"})
+            with urllib.request.urlopen(req, timeout=6) as resp:
+                releases = json.loads(resp.read().decode("utf-8"))
+            if isinstance(releases, list):
+                groups = group_release_notes(releases, VERSION, result["latest_version"])
+                if groups:
+                    result["whats_new_groups"] = groups
+        except Exception:
+            pass
     result["checked_at"] = int(now)
     with UPDATE_CACHE_LOCK:
         UPDATE_CACHE.update({"at": now, "data": result})
@@ -500,6 +521,63 @@ def current_share():
         latest = list(SHARE_JOBS.values())[-1]
         return {"ok": True, "job": dict(latest)}
 
+TRIM_JOBS = {}
+TRIM_LOCK = threading.Lock()
+TRIM_SEQ = [0]
+
+
+def _trim_worker(job_id, clip_id, start, end, trash_original):
+    with TRIM_LOCK:
+        job = TRIM_JOBS[job_id]
+        job["status"] = "running"
+
+    def cb(pct, phase):
+        with TRIM_LOCK:
+            job["progress"] = pct; job["phase"] = phase
+    try:
+        result = trim_mod.do_trim(clip_id, start, end, trash_original=trash_original,
+                                  progress_cb=cb, rebuild=True)
+        with TRIM_LOCK:
+            job.update(status="done", progress=100, phase="Done", error=None, result=result)
+    except Exception as e:
+        with TRIM_LOCK:
+            job.update(status="failed", phase="Failed", error=str(e))
+
+
+def start_trim(clip_id, start, end, trash_original=False):
+    """Validate synchronously (plain-message failures), then run the cut as
+    an async job like share. One trim at a time: concurrent jobs would race
+    the atomic library.json write."""
+    try:
+        info = trim_mod.get_trim_info(clip_id)
+        snapped_start, snapped_end = trim_mod.validate_range(start, end, info["duration"], info["keyframes"])
+    except (ValueError, RuntimeError) as e:
+        return {"ok": False, "message": str(e)}
+    with TRIM_LOCK:
+        for job in TRIM_JOBS.values():
+            if job["status"] in ("queued", "running"):
+                return {"ok": True, "started": False, "running": True, "job_id": job["job_id"],
+                        "message": "A trim is already running - showing its progress."}
+        TRIM_SEQ[0] += 1
+        job_id = f"tjob{TRIM_SEQ[0]}-{datetime.now():%H%M%S}"
+        TRIM_JOBS[job_id] = {"job_id": job_id, "clip_id": clip_id, "status": "queued",
+                             "phase": "Queued", "progress": 0, "start": snapped_start, "end": snapped_end,
+                             "trash_original": bool(trash_original),
+                             "started_at": datetime.now().isoformat(timespec="seconds"),
+                             "error": None, "result": None}
+    threading.Thread(target=_trim_worker, args=(job_id, clip_id, snapped_start, snapped_end, bool(trash_original)), daemon=True).start()
+    return {"ok": True, "started": True, "job_id": job_id,
+            "start": snapped_start, "end": snapped_end,
+            "message": "Trimming copy (stream copy, no re-encode)\u2026"}
+
+
+def trim_status(job_id):
+    with TRIM_LOCK:
+        job = TRIM_JOBS.get(job_id or "")
+        if job is None:
+            return {"ok": False, "error": f"unknown trim job {job_id!r}"}
+        return {"ok": True, "job": dict(job)}
+
 def current_job():
     with LOCK:
         if not JOBS:
@@ -639,6 +717,23 @@ class Handler(BaseHTTPRequestHandler):
                 cid = 0
             self._send_json(200, share_status(cid))
             return
+        if parsed.path == "/api/trim-keyframes":
+            raw_id = (parse_qs(parsed.query).get("id") or [""])[0]
+            cid = int(raw_id) if re.fullmatch(r"-?\d+", raw_id or "") else raw_id
+            if cid == "" or cid is None:
+                self._send_json(400, {"ok": False, "error": "missing clip id"})
+                return
+            try:
+                self._send_json(200, {"ok": True, **trim_mod.get_trim_info(cid)})
+            except ValueError as e:
+                self._send_json(400, {"ok": False, "error": str(e)})
+            except RuntimeError as e:
+                self._send_json(500, {"ok": False, "error": str(e)})
+            return
+        if parsed.path == "/api/trim-status":
+            jid = (parse_qs(parsed.query).get("job") or [""])[0]
+            self._send_json(200, trim_status(jid))
+            return
         if parsed.path.startswith("/media/"):
             rel = unquote(parsed.path[len("/media/"):])
             target = contained_path(LIBRARY, rel)
@@ -704,6 +799,23 @@ class Handler(BaseHTTPRequestHandler):
                 if provider not in (None, "auto", "catbox"):
                     raise ValueError(f"unknown share provider {provider!r} (Catbox only)")
                 result = start_share(clip_id)
+                self._send_json(200 if result.get("ok") else 400, result)
+            except ValueError as e:
+                self._send_json(400, {"ok": False, "error": str(e)})
+            except Exception as e:
+                self._send_json(500, {"ok": False, "error": f"unexpected: {e}"})
+            return
+        if parsed.path == "/api/trim":
+            try:
+                raw = self._read_body()
+                data = json.loads(raw.decode("utf-8")) if raw else {}
+                clip_id = data.get("id")
+                if isinstance(clip_id, bool) or clip_id is None or clip_id == "":
+                    raise ValueError("missing clip id")
+                trash_original = data.get("trash_original", False)
+                if not isinstance(trash_original, bool):
+                    raise ValueError("trash_original must be true or false")
+                result = start_trim(clip_id, data.get("start"), data.get("end"), trash_original)
                 self._send_json(200 if result.get("ok") else 400, result)
             except ValueError as e:
                 self._send_json(400, {"ok": False, "error": str(e)})
