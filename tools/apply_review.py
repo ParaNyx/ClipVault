@@ -37,7 +37,7 @@ import argparse, json, re, subprocess, sys
 from pathlib import Path
 from datetime import datetime
 
-from clip_common import NO_WINDOW_FLAGS, atomic_write_json, contained_path, dest_for, unique_dest, move_file, SLUG_RE, GAMES, sanitize_text, write_last_sort, canonical_game, valid_game_name, PROJECT, LIBRARY
+from clip_common import LIBRARY_LOCK, NO_WINDOW_FLAGS, atomic_write_json, contained_path, dest_for, unique_dest, move_file, SLUG_RE, GAMES, sanitize_text, write_last_sort, canonical_game, valid_game_name, PROJECT, LIBRARY
 ROOT = LIBRARY
 TOOLS = PROJECT/"tools"
 LIB = PROJECT/"library.json"
@@ -63,7 +63,18 @@ def _validate_poster(p):
 
 def apply_decisions_list(decisions, rebuild=True):
     """Apply a list of review decisions. Returns list of result dicts.
-    Raises ValueError only for whole-batch problems (e.g. malformed input)."""
+    Raises ValueError only for whole-batch problems (e.g. malformed input).
+
+    The whole load->mutate->write batch runs under the shared in-process
+    LIBRARY_LOCK (clip_common), so it cannot interleave with trim
+    registration or a share save in the same server process. Cross-process
+    CLI writers are outside this lock (see clip_common.LIBRARY_LOCK).
+    """
+    with LIBRARY_LOCK:
+        return _apply_decisions_list_locked(decisions, rebuild=rebuild)
+
+
+def _apply_decisions_list_locked(decisions, rebuild=True):
     if not isinstance(decisions, list) or not decisions:
         raise ValueError("decisions must be a non-empty list")
     lib = _load_lib()

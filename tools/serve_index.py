@@ -71,6 +71,17 @@ UPDATE_CACHE = {"at": 0.0, "data": None}
 UPDATE_CACHE_LOCK = threading.Lock()
 UPDATE_LOCK = threading.Lock()
 UPDATE_TTL_SEC = 24 * 3600
+# Negative cache: a failed fetch is remembered briefly so the public
+# (tokenless) /api/update-status poll cannot be used to force repeated
+# outbound GitHub fetches. The endpoint deliberately stays tokenless --
+# the post-update restart poll relies on tokenless access with the old
+# page's stale token -- so negative caching (not gating) is the fix.
+# Manual checks (force=True) always bypass both caches.
+UPDATE_NEG_CACHE = {"at": 0.0, "data": None}
+UPDATE_NEG_TTL_SEC = 60
+UPDATE_JSON_MAX_BYTES = 2 * 1024 * 1024
+UPDATE_DOWNLOAD_MAX_BYTES = 500 * 1024 * 1024
+CHECKSUM_MAX_BYTES = 1024 * 1024
 SESSION_TOKEN = secrets.token_urlsafe(32)
 SENSITIVE_GET_PATHS = {"/api/sort-status", "/api/current-job", "/api/current-share", "/api/share-status",
                        "/api/trim-keyframes", "/api/trim-status"}
@@ -171,161 +182,15 @@ def resolve_sorter_model(exe, force=False):
 
 
 # --- Sorter permission cage -------------------------------------------------
-# The OpenCode sorter/redescribe workers run with --auto (no human approving
-# tool calls), so each job spawns in a dedicated per-job directory holding a
-# generated opencode.json "cage": deny-all by default, with narrow
-# read/edit/shell allows for exactly the files and scripts the worker flow
-# needs. Before spawning, `opencode debug config` (cwd = job dir) must show
-# the cage document loaded with every expected permission; otherwise the job
-# aborts instead of spawning uncaged. The env-var config channel proved
-# unreliable through the background service, so there is deliberately no
-# fallback anywhere here - a failed cage check is a plain, visible error.
-
-SORT_WORKER_PARENT = Path.home() / "AppData" / "Local" / "Temp" / "opencode-clip-worker"
-REDESCRIBE_WORKER_PARENT = Path.home() / "AppData" / "Local" / "Temp" / "opencode-clip-redescribe"
-_DENY_ALL = {"action": "*", "resource": "*", "effect": "deny"}
-_CAGE_SHELL_SCRIPTS = ("extract_frames.py", "apply_decisions.py", "redescribe.py")
-_CAGE_DENIED_TOOLS = ("webfetch", "websearch", "subagent", "skill", "question",
-                      "execute", "generate_image", "generate_video", "doom_loop")
-_DENIAL_RE = re.compile(r"(?i)permission denied:")
-
-
-class CageError(RuntimeError):
-    """The worker cage could not be written; the job must abort."""
-
-
-def _cage_posix(path):
-    return Path(path).as_posix()
-
-
-def build_cage_config(repo, library, job_dir, worker_parent=None):
-    """Permission cage (last-match-wins) for one sorter/redescribe job.
-
-    Order matters: deny-all first, then narrow allows, explicit tool denies,
-    *.env read denies, and the `python -c` shell deny very last (so a payload
-    merely mentioning an allowed script name cannot sneak through).
-    `worker_parent` defaults to the job dir's parent. The sorter needs it
-    explicitly: extract_frames.py creates its frames workdir as a fresh
-    timestamped subdir of the worker parent, so read/edit/external allows
-    must cover `<parent>/*` as well as the job dir.
-    All paths are templated from the real repo/library/job locations.
-    """
-    repo_p, lib_p, job_p = _cage_posix(repo), _cage_posix(library), _cage_posix(job_dir)
-    parent_p = _cage_posix(worker_parent) if worker_parent else _cage_posix(Path(job_p).parent)
-
-    def perm(action, resource, effect):
-        return {"action": action, "resource": resource, "effect": effect}
-
-    perms = [dict(_DENY_ALL)]
-    for res in (f"{repo_p}/tools/*", f"{repo_p}/tools", repo_p,
-                f"{lib_p}/*", lib_p,
-                f"{job_p}/*", job_p,
-                f"{parent_p}/*", parent_p):
-        perms.append(perm("read", res, "allow"))
-    for res in (f"{lib_p}/*", f"{lib_p}/_inbox/*", f"{lib_p}/_review/*", f"{lib_p}/_trash/*",
-                f"{repo_p}/tools/*", f"{parent_p}/*"):
-        perms.append(perm("external_directory", res, "allow"))
-    # Edits: decisions files only. NOTE: exact-path edit resources do not
-    # match in OpenCode's permission matcher (probed live against the CLI:
-    # an exact `<job>/decisions.json` allow denied the write, while the
-    # parent-wildcard and cwd-relative bare forms below both matched), so
-    # job-dir scoping is expressed with those two forms - cwd IS the job
-    # dir. The sorter frames workdirs (timestamped subdirs of the same
-    # parent) are covered by the wildcard.
-    perms.append(perm("edit", f"{parent_p}/*/decisions.json", "allow"))
-    perms.append(perm("edit", f"{parent_p}/*/redescribe-decisions.json", "allow"))
-    perms.append(perm("edit", "decisions.json", "allow"))
-    perms.append(perm("edit", "redescribe-decisions.json", "allow"))
-    # Shell: only the three flow scripts. extract_frames.py launches
-    # ffmpeg/ffprobe itself as a subprocess of the allowed python command,
-    # and apply_decisions.py runs build_index.py the same way, so neither
-    # needs (or gets) a direct shell allow.
-    for exe_name in ("python", "python.exe"):
-        for script in _CAGE_SHELL_SCRIPTS:
-            perms.append(perm("shell", f"{exe_name} *{script}*", "allow"))
-    for tool in _CAGE_DENIED_TOOLS:
-        perms.append(perm(tool, "*", "deny"))
-    perms.append(perm("read", "*.env", "deny"))
-    perms.append(perm("read", "*.env.*", "deny"))
-    perms.append(perm("shell", "python.exe -c *", "deny"))
-    perms.append(perm("shell", "python -c *", "deny"))
-    return {"$schema": "https://opencode.ai/config.json", "permissions": perms}
-
-
-def worker_child_env():
-    """Environment for cage preflight and the worker spawn: the inherited
-    environment minus OPENCODE_CONFIG_CONTENT, so the file cage in the job
-    dir is the single config source (the env channel silently failed
-    through the background service in testing)."""
-    env = dict(os.environ)
-    env.pop("OPENCODE_CONFIG_CONTENT", None)
-    return env
-
-
-def write_worker_cage(job_dir, config):
-    """Create the job dir and write its cage opencode.json. Raises CageError."""
-    job_dir = Path(job_dir)
-    try:
-        job_dir.mkdir(parents=True, exist_ok=True)
-        path = job_dir / "opencode.json"
-        path.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
-    except OSError as e:
-        raise CageError(f"could not write the sorter cage config in {job_dir}: {e}") from e
-    return path
-
-
-def _norm_cage_path(p):
-    return os.path.normpath(str(p or "")).casefold()
-
-
-def cage_present_in_debug_output(text, job_dir, expected_permissions):
-    """(ok, reason): does `opencode debug config` output contain OUR cage
-    document (exact path match) carrying every expected permission, with
-    the deny-all rule first? Pure parser - unit-tested with fixtures."""
-    try:
-        sources = json.loads(text)
-    except Exception:
-        return False, "debug config output was not valid JSON"
-    if not isinstance(sources, list):
-        return False, "debug config output was not a source list"
-    cage_path = _norm_cage_path(Path(job_dir) / "opencode.json")
-    doc = None
-    for entry in sources:
-        if isinstance(entry, dict) and entry.get("type") == "document" \
-                and _norm_cage_path(entry.get("path")) == cage_path:
-            doc = entry
-            break
-    if doc is None:
-        return False, "cage config document not found in the merged config"
-    actual = (doc.get("info") or {}).get("permissions")
-    if not isinstance(actual, list) or not actual:
-        return False, "cage document carries no permissions"
-
-    def key(p):
-        return (p.get("action"), p.get("resource"), p.get("effect")) if isinstance(p, dict) else None
-
-    if key(actual[0]) != ("*", "*", "deny"):
-        return False, "cage deny-all rule is not first in the loaded permissions"
-    actual_keys = {key(p) for p in actual}
-    missing = [p for p in expected_permissions if key(p) not in actual_keys]
-    if missing:
-        return False, f"cage permissions incomplete after load ({len(missing)} missing, first: {missing[0]})"
-    return True, ""
-
-
-def verify_worker_cage(exe, job_dir, expected_permissions, timeout=30):
-    """Load-bearing preflight: run `opencode debug config` in the job dir
-    and confirm the cage document/permissions are actually present."""
-    try:
-        r = subprocess.run([exe, "debug", "config"], cwd=str(job_dir),
-                           env=worker_child_env(), capture_output=True,
-                           text=True, timeout=timeout,
-                           creationflags=NO_WINDOW_FLAGS)
-    except Exception as e:
-        return False, f"debug config could not run: {e}"
-    if r.returncode != 0:
-        return False, f"debug config exited with code {r.returncode}"
-    return cage_present_in_debug_output(r.stdout or "", job_dir, expected_permissions)
+# The cage machinery lives in worker_cage.py (shared with the file-mode CLI
+# in sort_once.py so neither launch path can spawn an uncaged --auto worker).
+# The names are re-exported here and _prepare_caged_job keeps calling this
+# module's globals, preserving serve_index's behaviour and test patch points.
+from worker_cage import (  # noqa: E402,F401
+    CageError, REDESCRIBE_WORKER_PARENT, SORT_WORKER_PARENT,
+    build_cage_config, cage_present_in_debug_output, count_permission_denials,
+    verify_worker_cage, worker_child_env, write_worker_cage,
+)
 
 
 def _prepare_caged_job(exe, job_dir, config):
@@ -336,13 +201,6 @@ def _prepare_caged_job(exe, job_dir, config):
     except CageError as e:
         return False, str(e)
     return verify_worker_cage(exe, job_dir, config["permissions"])
-
-
-def count_permission_denials(text):
-    """Best-effort count of cage denials ('Permission denied: ...' tool
-    errors) in a worker log. Informational only - never gates anything."""
-    return len(_DENIAL_RE.findall(text or ""))
-
 
 
 def parse_vault_version(body):
@@ -376,17 +234,42 @@ def running_vault_version(port, timeout=2.0):
     return parse_vault_version(body) or ""
 
 
+def _read_bounded(resp, limit=UPDATE_JSON_MAX_BYTES):
+    """Read a response body capped at `limit` bytes; raise ValueError if
+    the body is larger (never buffers an unbounded upstream body)."""
+    data = resp.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError(f"response too large (over {limit} bytes) - aborting")
+    return data
+
+
+def _cache_update_failure(result, now, force):
+    result.update({"ok": False})
+    if not force:
+        with UPDATE_CACHE_LOCK:
+            UPDATE_NEG_CACHE.update({"at": now, "data": dict(result)})
+    return result
+
+
 def fetch_latest_release(force=False):
     """Check GitHub Releases for a newer Clip Vault (notify-only, phase 1).
 
     Successful results are cached for UPDATE_TTL_SEC; manual checks pass
-    force=True. Errors are returned (not cached) so the UI can report them.
+    force=True (bypassing both caches). Failures are negative-cached for
+    UPDATE_NEG_TTL_SEC on non-force calls so the public update-status
+    poll cannot force repeated outbound fetches. Malformed upstream JSON
+    (non-string tag/body, non-dict assets, oversized version components,
+    over-cap bodies) yields a plain {ok: False, error: ...} result --
+    this function never raises.
     """
     now = time.time()
     with UPDATE_CACHE_LOCK:
         cached, cached_at = UPDATE_CACHE["data"], UPDATE_CACHE["at"]
+        neg, neg_at = UPDATE_NEG_CACHE["data"], UPDATE_NEG_CACHE["at"]
     if not force and cached is not None and now - cached_at < UPDATE_TTL_SEC:
         return cached
+    if not force and neg is not None and now - neg_at < UPDATE_NEG_TTL_SEC:
+        return dict(neg)
     result = {"ok": True, "current_version": VERSION, "update_available": False,
               "latest_version": None, "release_url": None, "asset_url": None,
               "asset_name": None, "asset_size": None, "published_at": None, "checksum_url": None, "whats_new": None,
@@ -398,28 +281,36 @@ def fetch_latest_release(force=False):
             headers={"User-Agent": f"ClipVault-Updater/{VERSION}",
                      "Accept": "application/vnd.github+json"})
         with urllib.request.urlopen(req, timeout=6) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
+            data = json.loads(_read_bounded(resp).decode("utf-8"))
         if not isinstance(data, dict):
             raise ValueError("unexpected GitHub response (not a JSON object)")
+        tag_raw = data.get("tag_name")
+        if tag_raw is None:
+            tag = ""
+        elif isinstance(tag_raw, str):
+            tag = tag_raw
+        else:
+            raise ValueError("unexpected GitHub response (tag_name is not a string)")
+        result["latest_version"] = tag[1:] if tag[:1] in ("v", "V") else tag
+        result["release_url"] = safe_github_url(data.get("html_url"), "https://github.com/ParaNyx/ClipVault/releases/")
+        result["published_at"] = data.get("published_at")
+        body = data.get("body")
+        result["whats_new"] = release_whats_new(body if isinstance(body, str) else "") or None
+        assets = data.get("assets") if isinstance(data.get("assets"), list) else []
+        asset = pick_release_asset(assets)
+        if asset:
+            result["asset_name"] = asset.get("name")
+            result["asset_url"] = safe_github_url(asset.get("browser_download_url"))
+            size = asset.get("size")
+            result["asset_size"] = size if isinstance(size, int) and not isinstance(size, bool) and size >= 0 else None
+        for a in assets:
+            if isinstance(a, dict) and str(a.get("name", "")).upper() == "SHA256SUMS.TXT":
+                result["checksum_url"] = safe_github_url(a.get("browser_download_url"))
+                break
+        result["update_available"] = is_newer_version(tag, VERSION)
     except Exception as e:
         result.update({"ok": False, "error": str(e)[:200]})
-        return result
-    tag = data.get("tag_name") or ""
-    result["latest_version"] = tag[1:] if tag[:1] in ("v", "V") else tag
-    result["release_url"] = safe_github_url(data.get("html_url"), "https://github.com/ParaNyx/ClipVault/releases/")
-    result["published_at"] = data.get("published_at")
-    result["whats_new"] = release_whats_new(data.get("body") or "") or None
-    assets = data.get("assets") or []
-    asset = pick_release_asset(assets)
-    if asset:
-        result["asset_name"] = asset.get("name")
-        result["asset_url"] = safe_github_url(asset.get("browser_download_url"))
-        result["asset_size"] = asset.get("size")
-    for a in assets:
-        if str(a.get("name", "")).upper() == "SHA256SUMS.TXT":
-            result["checksum_url"] = safe_github_url(a.get("browser_download_url"))
-            break
-    result["update_available"] = is_newer_version(tag, VERSION)
+        return _cache_update_failure(result, now, force)
     if result["update_available"]:
         # Multi-version jump: also fetch the intervening stable releases so
         # the UI can group notes under version headings instead of showing
@@ -431,7 +322,7 @@ def fetch_latest_release(force=False):
                 headers={"User-Agent": f"ClipVault-Updater/{VERSION}",
                          "Accept": "application/vnd.github+json"})
             with urllib.request.urlopen(req, timeout=6) as resp:
-                releases = json.loads(resp.read().decode("utf-8"))
+                releases = json.loads(_read_bounded(resp).decode("utf-8"))
             if isinstance(releases, list):
                 groups = group_release_notes(releases, VERSION, result["latest_version"])
                 if groups:
@@ -441,14 +332,47 @@ def fetch_latest_release(force=False):
     result["checked_at"] = int(now)
     with UPDATE_CACHE_LOCK:
         UPDATE_CACHE.update({"at": now, "data": result})
+        UPDATE_NEG_CACHE.update({"at": 0.0, "data": None})
     return result
 
 
 
-def _download_file(url, dest):
+def _download_file(url, dest, max_bytes=None, expected_size=None):
+    """Stream a download to `dest` with a hard byte cap.
+
+    Cap: `max_bytes` when given, else the release asset's declared size
+    (expected_size) when known, else UPDATE_DOWNLOAD_MAX_BYTES. The
+    absolute ceiling UPDATE_DOWNLOAD_MAX_BYTES always applies. Oversize
+    aborts with a plain ValueError and removes the partial file -- no
+    partial download is ever left registered for the updater.
+    """
+    if max_bytes is not None:
+        limit = int(max_bytes)
+    elif isinstance(expected_size, int) and not isinstance(expected_size, bool) and expected_size > 0:
+        limit = int(expected_size)
+    else:
+        limit = UPDATE_DOWNLOAD_MAX_BYTES
+    limit = min(limit, UPDATE_DOWNLOAD_MAX_BYTES)
+    dest = Path(dest)
     req = urllib.request.Request(url, headers={"User-Agent": f"ClipVault-Updater/{VERSION}"})
-    with urllib.request.urlopen(req, timeout=120) as resp, open(dest, "wb") as out:
-        shutil.copyfileobj(resp, out)
+    total = 0
+    try:
+        with urllib.request.urlopen(req, timeout=120) as resp, open(dest, "wb") as out:
+            while True:
+                chunk = resp.read(1024 * 1024)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > limit:
+                    raise ValueError(f"download too large (over {limit} bytes) - aborting update")
+                out.write(chunk)
+    except Exception:
+        try:
+            dest.unlink(missing_ok=True)
+        except Exception:
+            pass
+        raise
+    return total
 
 
 def start_update_apply(port=8765):
@@ -478,8 +402,8 @@ def _start_update_apply_locked(port=8765):
     zip_path = upd_dir / f"download-{latest}.zip"
     sums_path = upd_dir / "SHA256SUMS.txt"
     try:
-        _download_file(asset_url, zip_path)
-        _download_file(checksum_url, sums_path)
+        _download_file(asset_url, zip_path, expected_size=info.get("asset_size"))
+        _download_file(checksum_url, sums_path, max_bytes=CHECKSUM_MAX_BYTES)
         expected = parse_sha256sums(sums_path.read_text(encoding="utf-8", errors="replace")).get(asset_name)
         if not expected:
             return {"ok": False, "error": f"no checksum for {asset_name} in SHA256SUMS.txt"}
@@ -735,7 +659,7 @@ TRIM_LOCK = threading.Lock()
 TRIM_SEQ = [0]
 
 
-def _trim_worker(job_id, clip_id, start, end, trash_original, playlist_ids=None, new_playlist_names=None):
+def _trim_worker(job_id, clip_id, start, end, trash_original, playlist_ids=None, new_playlist_names=None, validated_info=None):
     with TRIM_LOCK:
         job = TRIM_JOBS[job_id]
         job["status"] = "running"
@@ -746,7 +670,8 @@ def _trim_worker(job_id, clip_id, start, end, trash_original, playlist_ids=None,
     try:
         result = trim_mod.do_trim(clip_id, start, end, trash_original=trash_original,
                                   progress_cb=cb, rebuild=True, playlist_ids=playlist_ids,
-                                  new_playlist_names=new_playlist_names)
+                                  new_playlist_names=new_playlist_names,
+                                  validated_info=validated_info)
         with TRIM_LOCK:
             job.update(status="done", progress=100, phase="Done", error=None, result=result)
     except Exception as e:
@@ -771,6 +696,14 @@ def start_trim(clip_id, start, end, trash_original=False, playlist_ids=None,
         normalized_playlist_ids = [p.get("id") for p in _pl_recs]
     except Exception as e:
         return {"ok": False, "message": str(e)}
+    # One-at-a-time gate BEFORE any probing: a second trim request while
+    # one runs must shed load immediately, not re-run full ffprobe scans.
+    # (Re-checked atomically when the job is created below.)
+    with TRIM_LOCK:
+        for job in TRIM_JOBS.values():
+            if job["status"] in ("queued", "running"):
+                return {"ok": True, "started": False, "running": True, "job_id": job["job_id"],
+                        "message": "A trim is already running - showing its progress."}
     try:
         info = trim_mod.get_trim_info(clip_id)
         snapped_start, snapped_end = trim_mod.validate_range(start, end, info["duration"], info["keyframes"])
@@ -790,7 +723,9 @@ def start_trim(clip_id, start, end, trash_original=False, playlist_ids=None,
                              "new_playlist_names": normalized_new_names,
                              "started_at": datetime.now().isoformat(timespec="seconds"),
                              "error": None, "result": None}
-    threading.Thread(target=_trim_worker, args=(job_id, clip_id, snapped_start, snapped_end, bool(trash_original), normalized_playlist_ids, normalized_new_names), daemon=True).start()
+    # Thread the validated (cached) probe info into the worker so the cut
+    # does not re-probe media+keyframes a second/third time.
+    threading.Thread(target=_trim_worker, args=(job_id, clip_id, snapped_start, snapped_end, bool(trash_original), normalized_playlist_ids, normalized_new_names, info), daemon=True).start()
     return {"ok": True, "started": True, "job_id": job_id,
             "start": snapped_start, "end": snapped_end,
             "message": "Trimming copy (stream copy, no re-encode)\u2026"}
