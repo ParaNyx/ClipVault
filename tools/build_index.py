@@ -427,6 +427,10 @@ h1{font-family:'Sora','Manrope','Segoe UI',sans-serif;font-weight:700;font-size:
 #updateNotesToggle{background:none;border:none;color:var(--dim);font:600 12px 'Manrope',sans-serif;cursor:pointer;padding:0;text-align:left}
 #updateNotesToggle:hover{color:var(--txt)}
 #updateNotes{white-space:pre-line;font-size:12.5px;line-height:1.5;color:var(--txt);max-height:190px;overflow:auto;text-align:left;border-top:1px solid var(--line);padding-top:8px}
+.update-group{margin-bottom:10px}
+.update-group:last-child{margin-bottom:0}
+.update-group-title{font:700 11px 'Manrope',sans-serif;letter-spacing:.08em;text-transform:uppercase;color:#4ade80;margin-bottom:2px}
+.update-group-notes{white-space:pre-line}
 #updateNotes[hidden],#updateNotesToggle[hidden]{display:none!important}
 #search{background:rgba(255,255,255,.04);color:var(--txt);border:1px solid var(--line);border-radius:var(--r-md);padding:8px 16px;font:400 14px/20px 'Manrope',sans-serif;min-width:min(320px,80vw)}
 #search:focus{border-color:var(--line-strong)}
@@ -530,6 +534,30 @@ footer{color:var(--dim2);font-size:12px;line-height:16px;margin-top:32px;border-
 .lb-actions button.danger{color:#f87171;border-color:#ef444466}
 .lb-actions button.danger:hover{background:#ef444422}
 .lb-actions button.armed{background:#ef4444;color:#fff;border-color:#ef4444}
+.lb-trim{margin-top:10px;background:var(--panel2);border:1px solid var(--line);border-radius:var(--r-md);padding:12px 14px;display:flex;flex-direction:column;gap:10px}
+.lb-trim[hidden]{display:none!important}
+.trim-head{display:flex;gap:10px;align-items:baseline;flex-wrap:wrap}
+#trimRangeLabel{font:700 14px/20px 'Manrope',sans-serif;font-variant-numeric:tabular-nums}
+.trim-coarse{color:#fbbf24;font-size:12px;line-height:16px}
+.trim-row{display:flex;gap:10px;align-items:center}
+#trimPlay{width:40px;height:40px;flex:none;border-radius:50%;background:#f59e0b;color:#111;border:1px solid transparent;font-size:15px;cursor:pointer}
+#trimPlay:hover{background:#fbbf24}
+.trim-timeline{position:relative;flex:1;min-width:0;height:28px;background:#0d0f14;border:1px solid var(--line);border-radius:999px;cursor:pointer;touch-action:none}
+.trim-timeline:focus-visible{outline:2px solid #22d3ee;outline-offset:2px}
+.trim-range{position:absolute;top:0;bottom:0;background:rgba(245,158,11,.35);border-radius:999px;pointer-events:none}
+.trim-playhead{position:absolute;top:-3px;bottom:-3px;width:2px;margin-left:-1px;background:#fff;pointer-events:none}
+.trim-playhead::after{content:"";position:absolute;top:-2px;left:-4px;width:10px;height:10px;border-radius:50%;background:#fff}
+.trim-handle{position:absolute;top:-4px;bottom:-4px;width:14px;margin-left:-7px;background:#f59e0b;border:1px solid #92400e;border-radius:4px;cursor:ew-resize;z-index:2}
+.trim-trash{display:flex;gap:8px;align-items:center;color:var(--dim);font-size:13px;line-height:18px;cursor:pointer}
+.trim-trash input{width:16px;height:16px;accent-color:#f59e0b;flex:none}
+.trim-hint{margin:0;color:var(--dim2);font-size:12px;line-height:16px}
+.trim-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.trim-actions button{background:transparent;color:var(--txt);border:1px solid var(--line-strong);font:700 14px/20px 'Manrope',sans-serif;border-radius:var(--r-md);padding:8px 16px;cursor:pointer}
+.trim-actions button:hover{border-color:#f59e0b}
+.trim-actions #trimSave{background:#f59e0b;color:#111;border-color:transparent}
+.trim-actions #trimSave:hover{background:#fbbf24}
+.trim-actions button:disabled{opacity:.45;cursor:default}
+.trim-spacer{flex:1}
 #confirmModal{position:fixed;inset:0;background:rgba(4,5,8,.85);z-index:80;display:none;align-items:center;justify-content:center}
 #confirmModal.open{display:flex}
 .cm-box{background:var(--panel2);border:1px solid #ef444466;border-radius:var(--r-lg);padding:24px;width:min(480px,92vw);box-shadow:var(--shadow-pop)}
@@ -676,7 +704,21 @@ __SECTIONS__
    <button class="lb-nav" id="lbnext" title="Next (→)">›</button>
   </div>
   <div class="lb-meta"><h3 id="lbtitle"></h3><p id="lbmeta"></p><p id="lbdesc"></p><div id="lbPlaylists" class="lb-playlists"></div><div id="lbShareBox" class="lb-share" hidden></div>
-   <div class="lb-actions"><button id="lbsendreview" type="button">Send to review</button><button id="lbFav" type="button">☆ Favorite</button><button id="lbShare" type="button">Share</button><button id="lbdelete" type="button" class="danger">Delete</button><button id="lbrestore" type="button">Restore from trash</button><button id="lbpurge" type="button" class="danger">Delete forever</button></div>
+   <div class="lb-actions" id="lbActions"><button id="lbsendreview" type="button">Send to review</button><button id="lbFav" type="button">☆ Favorite</button><button id="lbShare" type="button">Share</button><button id="lbTrim" type="button">Trim video</button><button id="lbdelete" type="button" class="danger">Delete</button><button id="lbrestore" type="button">Restore from trash</button><button id="lbpurge" type="button" class="danger">Delete forever</button></div>
+   <div id="lbTrimPanel" class="lb-trim" hidden>
+    <div class="trim-head"><span id="trimRangeLabel">Click the timeline to set the start</span><span id="trimCoarse" class="trim-coarse" hidden></span></div>
+    <div class="trim-row"><button id="trimPlay" type="button" title="Play / pause preview">▶</button>
+     <div id="trimTimeline" class="trim-timeline" tabindex="0" role="slider" aria-label="Trim timeline: click to set start and end, drag handles to adjust">
+      <div id="trimRange" class="trim-range"></div>
+      <div id="trimPlayhead" class="trim-playhead"></div>
+      <div id="trimStartHandle" class="trim-handle" hidden></div>
+      <div id="trimEndHandle" class="trim-handle" hidden></div>
+     </div>
+    </div>
+    <p class="trim-hint">Click the timeline to set the start, click again for the end. Drag a handle to fine-tune. Cuts snap to keyframes and the label shows the snapped range; the preview loops your selection.</p>
+    <label class="trim-trash"><input type="checkbox" id="trimTrashOriginal"> Move original to trash after saving</label>
+    <div class="trim-actions"><button id="trimSetStart" type="button">Set start</button><button id="trimSetEnd" type="button">Set end</button><span class="trim-spacer"></span><button id="trimSave" type="button">Save copy</button><button id="trimBack" type="button">Back</button></div>
+   </div>
   </div>
  </div>
 </div>
@@ -1183,8 +1225,20 @@ function showUpdatePill(j){
   document.getElementById('updateText').textContent='Update available: v'+j.latest_version+' (you have v'+j.current_version+')';
   link.href=j.release_url||'#';
   const nToggle=document.getElementById('updateNotesToggle'), nBox=document.getElementById('updateNotes');
-  nBox.textContent=j.whats_new||'';
-  nToggle.hidden=!j.whats_new;
+  const groups=(Array.isArray(j.whats_new_groups)?j.whats_new_groups:[]).filter(g=>g&&g.version&&g.notes);
+  nBox.replaceChildren();
+  if(groups.length>1){
+    for(const g of groups){
+      const wrap=document.createElement('div'); wrap.className='update-group';
+      const title=document.createElement('div'); title.className='update-group-title'; title.textContent='v'+g.version;
+      const notes=document.createElement('div'); notes.className='update-group-notes'; notes.textContent=g.notes;
+      wrap.append(title,notes); nBox.appendChild(wrap);
+    }
+    if(!nBox.childNodes.length) nBox.textContent=j.whats_new||'';
+  } else {
+    nBox.textContent=j.whats_new||(groups[0]?groups[0].notes:'');
+  }
+  nToggle.hidden=!(j.whats_new||groups.length);
   nBox.hidden=true;
   nToggle.textContent="What's new ▸";
   document.getElementById('updatePill').hidden=false;
@@ -1270,7 +1324,8 @@ const lb=document.getElementById('lightbox'), vid=document.getElementById('lbvid
       sendBtn=document.getElementById('lbsendreview'),
       lbDelete=document.getElementById('lbdelete'), lbRestore=document.getElementById('lbrestore'),
       lbPurge=document.getElementById('lbpurge'), lbFav=document.getElementById('lbFav'),
-      lbShare=document.getElementById('lbShare'), lbShareBox=document.getElementById('lbShareBox');
+      lbShare=document.getElementById('lbShare'), lbShareBox=document.getElementById('lbShareBox'),
+      lbTrimBtn=document.getElementById('lbTrim');
 let current=null; let currentShares=[];
 function mediaUrl(rel){ return location.protocol.startsWith('http') ? '/media/'+rel : '../CLIPS/'+rel; }
 function renderShares(list){
@@ -1320,6 +1375,7 @@ async function pollShare(clipId){
 }
 function openLb(card){
   current=card;
+  if(trimMode) exitTrimMode();
   if(card.dataset.new==='1') markCategorySeen(card.dataset.game);
   vid.pause();
   vid.removeAttribute('src'); vid.load();
@@ -1336,6 +1392,7 @@ function openLb(card){
   lbFav.textContent = card.dataset.fav==='1' ? '★ Favorited' : '☆ Favorite';
   lbFav.classList.toggle('on', card.dataset.fav==='1');
   lbShare.style.display = st==='trashed' ? 'none' : '';
+  lbTrimBtn.style.display = st==='trashed' ? 'none' : '';
   try{ currentShares=JSON.parse(card.dataset.shares||'[]'); }catch(e){ currentShares=[]; }
   renderShares(currentShares);
   const plWrap=document.getElementById('lbPlaylists');
@@ -1361,7 +1418,7 @@ function openLb(card){
   lb.classList.add('open');
   vid.play().catch(()=>{});
 }
-function closeLb(){ lb.classList.remove('open'); vid.pause(); vid.removeAttribute('src'); vid.load(); current=null; }
+function closeLb(){ if(trimMode) exitTrimMode(); lb.classList.remove('open'); vid.pause(); vid.removeAttribute('src'); vid.load(); current=null; }
 function step(d){
   const vis=visibleCards(); if(!vis.length) return;
   let i=vis.indexOf(current); if(i<0) i=0;
@@ -1428,10 +1485,241 @@ lbShare.addEventListener('click',async ()=>{
     showToast('Could not start share: '+err.message, true);
   }
 });
+// ---- trim video (stream-copy cut, snapped to keyframes) ----
+const lbActions=document.getElementById('lbActions'), trimPanel=document.getElementById('lbTrimPanel'),
+      trimTimeline=document.getElementById('trimTimeline'), trimRangeEl=document.getElementById('trimRange'),
+      trimPlayheadEl=document.getElementById('trimPlayhead'), trimStartHandle=document.getElementById('trimStartHandle'),
+      trimEndHandle=document.getElementById('trimEndHandle'), trimLabel=document.getElementById('trimRangeLabel'),
+      trimCoarseEl=document.getElementById('trimCoarse'), trimPlayBtn=document.getElementById('trimPlay'),
+      trimSaveBtn=document.getElementById('trimSave'), trimTrashChk=document.getElementById('trimTrashOriginal');
+let trimMode=false, trimDuration=0, trimKeyframes=[], trimCoarse=false, trimStart=null, trimEnd=null, trimDragging=null, trimPoll=null;
+function trimClipId(){ const raw=current?current.dataset.id:''; return /^\\d+$/.test(raw)?+raw:raw; }
+function fmtTrimTime(s){
+  s=Math.max(0,Math.round(s||0));
+  const h=Math.floor(s/3600), m=Math.floor((s%3600)/60), sec=s%60;
+  return (h? h+':'+String(m).padStart(2,'0') : m)+':'+String(sec).padStart(2,'0');
+}
+function trimDurText(sec){
+  sec=Math.round(sec);
+  return sec<60 ? sec+'s' : Math.floor(sec/60)+'m '+String(sec%60).padStart(2,'0')+'s';
+}
+function trimCandidates(isEnd){
+  const c=trimKeyframes.slice();
+  if(isEnd && trimDuration>0 && c.indexOf(trimDuration)<0) c.push(trimDuration);
+  return c.sort((a,b)=>a-b);
+}
+function trimSnap(t,isEnd){
+  t=Math.min(Math.max(t||0,0),trimDuration||0);
+  const c=trimCandidates(isEnd);
+  if(!c.length) return t;
+  let best=c[0];
+  for(const x of c){ if(Math.abs(x-t)<Math.abs(best-t)) best=x; }
+  return best;
+}
+function trimSetStart(raw){
+  trimStart=trimSnap(raw,false);
+  if(trimEnd!==null && trimStart>trimEnd-1){
+    const c=trimCandidates(false).filter(x=>x<=trimEnd-1);
+    trimStart=c.length?c[c.length-1]:Math.max(0,trimEnd-1);
+  }
+  renderTrim();
+}
+function trimSetEnd(raw){
+  trimEnd=trimSnap(raw,true);
+  if(trimStart!==null && trimEnd<trimStart+1){
+    const c=trimCandidates(true).filter(x=>x>=trimStart+1);
+    trimEnd=c.length?c[0]:Math.min(trimDuration,trimStart+1);
+  }
+  renderTrim();
+}
+function updateTrimPlayhead(){
+  const d=trimDuration||0;
+  trimPlayheadEl.style.left=(d>0? Math.min(Math.max(vid.currentTime||0,0),d)/d*100 : 0)+'%';
+}
+function renderTrim(){
+  const d=trimDuration||0;
+  const pct=t=> d>0? Math.min(Math.max(t,0),d)/d*100 : 0;
+  trimStartHandle.hidden = trimStart===null;
+  trimEndHandle.hidden = trimEnd===null;
+  if(trimStart!==null) trimStartHandle.style.left=pct(trimStart)+'%';
+  if(trimEnd!==null) trimEndHandle.style.left=pct(trimEnd)+'%';
+  const both = trimStart!==null && trimEnd!==null;
+  trimRangeEl.style.display = both? '' : 'none';
+  if(both){
+    trimRangeEl.style.left=pct(trimStart)+'%';
+    trimRangeEl.style.width=Math.max(0,pct(trimEnd)-pct(trimStart))+'%';
+    if(d>0) trimLabel.textContent=fmtTrimTime(trimStart)+' → '+fmtTrimTime(trimEnd)+' ('+trimDurText(trimEnd-trimStart)+')';
+  } else if(trimStart!==null){
+    trimLabel.textContent=fmtTrimTime(trimStart)+' → …';
+  } else if(trimEnd!==null){
+    trimLabel.textContent='… → '+fmtTrimTime(trimEnd);
+  } else {
+    trimLabel.textContent='Click the timeline to set the start, then click again for the end';
+  }
+  trimCoarseEl.hidden=!trimCoarse;
+  trimSaveBtn.disabled=!both;
+  updateTrimPlayhead();
+}
+function trimTimeFromEvent(e){
+  const r=trimTimeline.getBoundingClientRect();
+  if(!r.width) return 0;
+  return Math.min(Math.max((e.clientX-r.left)/r.width,0),1)*(trimDuration||0);
+}
+trimTimeline.addEventListener('pointerdown',e=>{
+  if(!trimMode) return;
+  if(e.target===trimStartHandle||e.target===trimEndHandle){
+    trimDragging = e.target===trimStartHandle? 'start' : 'end';
+  } else {
+    const t=trimTimeFromEvent(e);
+    if(trimStart===null){ trimSetStart(t); }
+    else if(trimEnd===null){ trimSetEnd(t); }
+    else {
+      const which = Math.abs(t-trimStart)<=Math.abs(t-trimEnd)? 'start' : 'end';
+      if(which==='start') trimSetStart(t); else trimSetEnd(t);
+      trimDragging=which;
+    }
+  }
+  if(trimDragging){ try{ trimTimeline.setPointerCapture(e.pointerId); }catch(err){} e.preventDefault(); }
+});
+trimTimeline.addEventListener('pointermove',e=>{
+  if(!trimMode||!trimDragging) return;
+  const t=trimTimeFromEvent(e);
+  if(trimDragging==='start') trimSetStart(t); else trimSetEnd(t);
+});
+trimTimeline.addEventListener('pointerup',()=>{ trimDragging=null; });
+trimTimeline.addEventListener('pointercancel',()=>{ trimDragging=null; });
+trimTimeline.addEventListener('keydown',e=>{
+  if(e.key===' '){ e.preventDefault(); trimPlayBtn.click(); }
+  else if(e.key==='ArrowLeft'){ e.preventDefault(); vid.currentTime=Math.max(0,(vid.currentTime||0)-5); }
+  else if(e.key==='ArrowRight'){ e.preventDefault(); vid.currentTime=Math.min(trimDuration||vid.duration||0,(vid.currentTime||0)+5); }
+});
+document.getElementById('trimSetStart').addEventListener('click',()=>{ if(trimMode) trimSetStart(vid.currentTime||0); });
+document.getElementById('trimSetEnd').addEventListener('click',()=>{ if(trimMode) trimSetEnd(vid.currentTime||0); });
+trimPlayBtn.addEventListener('click',()=>{
+  if(vid.paused){
+    if(trimStart!==null && (vid.currentTime<trimStart || (trimEnd!==null&&vid.currentTime>=trimEnd))) vid.currentTime=trimStart;
+    vid.play().catch(()=>{});
+  } else vid.pause();
+});
+vid.addEventListener('play',()=>{ trimPlayBtn.textContent='❚❚'; });
+vid.addEventListener('pause',()=>{ trimPlayBtn.textContent='▶'; });
+vid.addEventListener('timeupdate',()=>{
+  if(!trimDuration && vid.duration && isFinite(vid.duration)) trimDuration=vid.duration;
+  if(!trimMode) return;
+  updateTrimPlayhead();
+  if(trimStart!==null && trimEnd!==null && !vid.paused && vid.currentTime>=trimEnd){
+    vid.currentTime=trimStart;
+    vid.play().catch(()=>{});
+  }
+});
+async function enterTrimMode(){
+  if(!current || current.dataset.status==='trashed') return;
+  trimMode=true; trimStart=null; trimEnd=null; trimDragging=null; trimKeyframes=[]; trimCoarse=false;
+  trimDuration=+current.dataset.duration||vid.duration||0;
+  ['lbtitle','lbmeta','lbdesc'].forEach(id=>{ document.getElementById(id).style.display='none'; });
+  document.getElementById('lbPlaylists').style.display='none';
+  lbShareBox.hidden=true;
+  lbActions.style.display='none';
+  document.getElementById('lbprev').style.display='none';
+  document.getElementById('lbnext').style.display='none';
+  trimPanel.hidden=false;
+  vid.controls=false;
+  trimTrashChk.checked=false;
+  trimCoarseEl.textContent='';
+  trimLabel.textContent='Loading keyframes…';
+  renderTrim();
+  if(!location.protocol.startsWith('http')){
+    trimLabel.textContent='Keyframes need the Clip Vault server (desktop shortcut) — saving snaps to keyframes there.';
+    return;
+  }
+  try{
+    const r=await fetch('/api/trim-keyframes?id='+encodeURIComponent(trimClipId()),{headers:{'X-ClipVault-Token':SESSION_TOKEN}});
+    const j=await r.json().catch(()=>({ok:false,error:'bad response (HTTP '+r.status+')'}));
+    if(!r.ok||!j.ok) throw new Error(j.error||('HTTP '+r.status));
+    if(!trimMode) return;
+    trimDuration=j.duration||trimDuration;
+    trimKeyframes=Array.isArray(j.keyframes)?j.keyframes:[];
+    trimCoarse=!!j.coarse;
+    trimCoarseEl.textContent=trimCoarse? ('Coarse keyframes (up to '+Math.round(j.max_gap||0)+'s apart) — cuts snap to the nearest keyframe, so saved times may differ from where you clicked.') : '';
+    renderTrim();
+  }catch(err){
+    if(trimMode) trimLabel.textContent='Could not load keyframes ('+err.message+') — the server will still snap your range on save.';
+  }
+}
+function exitTrimMode(){
+  trimPanel.hidden=true;
+  if(!trimMode) return;
+  trimMode=false; trimDragging=null;
+  vid.controls=true;
+  ['lbtitle','lbmeta','lbdesc'].forEach(id=>{ document.getElementById(id).style.display=''; });
+  const plWrap=document.getElementById('lbPlaylists');
+  plWrap.style.display=(current&&current.dataset.status==='trashed')?'none':'';
+  renderShares(currentShares);
+  lbActions.style.display='';
+  document.getElementById('lbprev').style.display='';
+  document.getElementById('lbnext').style.display='';
+  trimSaveBtn.disabled=false; trimSaveBtn.textContent='Save copy';
+}
+lbTrimBtn.addEventListener('click',()=>{ enterTrimMode(); });
+document.getElementById('trimBack').addEventListener('click',()=>{ exitTrimMode(); });
+async function pollTrimJob(jobId){
+  if(trimPoll) clearInterval(trimPoll);
+  const tick=async()=>{
+    try{
+      const r=await fetch('/api/trim-status?job='+encodeURIComponent(jobId),{headers:{'X-ClipVault-Token':SESSION_TOKEN}}); const j=await r.json();
+      const job=j.job; if(!job) return;
+      if(job.status==='done'){
+        if(trimPoll){ clearInterval(trimPoll); trimPoll=null; }
+        setSortUI(false,0,'');
+        const res=job.result||{};
+        showToast('Trimmed copy saved'+(res.filename?': '+res.filename:''), false, 6000);
+        setTimeout(()=>reloadFresh(),700);
+      } else if(job.status==='failed'){
+        if(trimPoll){ clearInterval(trimPoll); trimPoll=null; }
+        setSortUI(false,0,'');
+        trimSaveBtn.disabled=false; trimSaveBtn.textContent='Save copy';
+        showToast('Trim failed: '+(job.error||'unknown error')+' — the original clip is untouched.', true);
+      } else {
+        setSortUI(true, job.progress||0, (job.phase||'Trimming…')+' (trim)', job.started_at);
+      }
+    }catch(e){}
+  };
+  tick(); trimPoll=setInterval(tick,2000);
+}
+trimSaveBtn.addEventListener('click',async ()=>{
+  if(!trimMode||!current) return;
+  if(trimStart===null||trimEnd===null){ showToast('Set both a start and an end first.',true); return; }
+  if(!location.protocol.startsWith('http')){
+    showToast('Open this page via the Clip Vault desktop shortcut to save a trimmed copy.', true);
+    return;
+  }
+  const clipId=trimClipId(), s=trimStart, e2=trimEnd, trash=trimTrashChk.checked;
+  trimSaveBtn.disabled=true; trimSaveBtn.textContent='Trimming…';
+  releaseVideo();
+  setTimeout(async()=>{
+    try{
+      const r=await fetch('/api/trim',{method:'POST',headers:{'Content-Type':'application/json','X-ClipVault-Token':SESSION_TOKEN},body:JSON.stringify({id:clipId,start:s,end:e2,trash_original:trash})});
+      const j=await r.json().catch(()=>({ok:false,message:'bad response (HTTP '+r.status+')'}));
+      if(!j.ok) throw new Error(j.message||j.error||('HTTP '+r.status));
+      showToast(j.message||'Trimming started…');
+      if(j.job_id) pollTrimJob(j.job_id);
+    }catch(err){
+      trimSaveBtn.disabled=false; trimSaveBtn.textContent='Save copy';
+      if(current){ vid.src=mediaUrl(current.dataset.video); }
+      showToast('Could not trim: '+err.message+' — the original clip is untouched.', true);
+    }
+  },300);
+});
 lb.addEventListener('click',e=>{ if(e.target===lb) closeLb(); });
 vid.addEventListener('error',()=>{ vid.style.display='none'; fb.style.display='block'; },true);
 document.addEventListener('keydown',e=>{
   if(lb.classList.contains('open')){
+    if(trimMode){
+      if(e.key==='Escape') exitTrimMode();
+      else if(e.key==='ArrowLeft') vid.currentTime=Math.max(0,(vid.currentTime||0)-5);
+      else if(e.key==='ArrowRight') vid.currentTime=Math.min(trimDuration||vid.duration||0,(vid.currentTime||0)+5);
+      return;
+    }
     if(e.key==='Escape') closeLb();
     if(e.key==='ArrowLeft') step(-1);
     if(e.key==='ArrowRight') step(1);
@@ -1471,7 +1759,7 @@ document.addEventListener('keydown',e=>{
     with open(csv_path, "w", newline="", encoding="utf-8-sig") as f:
         w = csv.writer(f)
         w.writerow(["id","game","status","filename","rel_path","date","duration_s","size_bytes","slug","description","poster_pct","review_reason","trashed_at"])
-        for c in sorted(clips, key=lambda x: x["id"]):
+        for c in sorted(clips, key=lambda x: (0, x["id"], "") if isinstance(x.get("id"), int) else (1, 0, str(x.get("id", "")))):
             w.writerow([csv_safe(x) for x in [c["id"], c["game"], c.get("status","sorted"), c["filename"], c["rel_path"], c.get("date",""),
                         c.get("duration",""), c.get("size",""), c.get("slug",""), c.get("description",""),
                         c.get("poster_pct",""), c.get("review_reason",""), c.get("trashed_at","")]])

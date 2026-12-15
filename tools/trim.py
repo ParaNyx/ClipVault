@@ -1,0 +1,394 @@
+#!/usr/bin/env python3
+"""Trim a clip to a new copy by stream copy (no re-encode).
+
+The cut points snap to keyframes, so `-ss <start>` (input seeking) plus
+`-c copy` lands exactly on packets the file already has: lossless and
+near-instant even for large clips. Trade-off: a cut can only start/end on
+a keyframe, so what the trim UI shows (snapped times) is what ffmpeg gets.
+Clips with sparse keyframes (>5s gaps) are flagged coarse by
+get_trim_info() so the UI can say so honestly.
+
+Used by serve_index.py (POST /api/trim, GET /api/trim-keyframes):
+  python trim.py --id 42 --start 12 --end 47 [--trash-original]
+"""
+import argparse, copy, json, math, os, re, shutil, subprocess, sys, tempfile
+from collections import deque
+from pathlib import Path
+from datetime import datetime
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from clip_common import (LIBRARY, PROJECT, atomic_write_json, contained_path,  # noqa: E402
+                         fingerprint, move_file, sanitize_text, unique_dest)
+
+ROOT = LIBRARY
+TOOLS = PROJECT / "tools"
+LIB = PROJECT / "library.json"
+TRASH_DIR = ROOT / "_trash"
+MIN_TRIM_SEC = 1.0
+COARSE_GAP_SEC = 5.0
+# Stream copy at exact keyframes should land within a packet or two of the
+# requested length; anything beyond this means the copy is not what was asked.
+DURATION_TOLERANCE_SEC = 2.5
+
+
+def find_tool(name):
+    w = shutil.which(name)
+    if w:
+        return w
+    import glob
+    cands = sorted(glob.glob(str(Path.home() / "AppData/Local/CapCut/Apps" / "*" / f"{name}.exe")), reverse=True)
+    if cands:
+        return cands[0]
+    raise RuntimeError(f"{name} not found (PATH or CapCut Apps)")
+
+
+def probe_media(path):
+    """{duration, codec, format, size} for a media file; needs a video stream."""
+    ffprobe = find_tool("ffprobe")
+    r = subprocess.run([ffprobe, "-v", "error",
+                        "-show_entries", "stream=codec_type,codec_name",
+                        "-show_entries", "format=duration,format_name",
+                        "-of", "json", str(path)],
+                       capture_output=True, text=True, timeout=120)
+    try:
+        data = json.loads(r.stdout)
+    except Exception:
+        raise RuntimeError(f"could not read media info from {Path(path).name}: {(r.stderr or '')[:200]}")
+    fmt = data.get("format") or {}
+    if not fmt.get("duration"):
+        raise RuntimeError(f"ffprobe found no media in {Path(path).name}")
+    codec = ""
+    for s in data.get("streams", []):
+        if s.get("codec_type") == "video":
+            codec = s.get("codec_name", "")
+            break
+    if not codec:
+        raise RuntimeError(f"{Path(path).name} has no video stream to trim")
+    return {"duration": float(fmt["duration"]), "codec": codec,
+            "format": fmt.get("format_name", ""), "size": Path(path).stat().st_size}
+
+
+def probe_keyframes(path):
+    """Keyframe timestamps (seconds) via ffprobe -skip_frame nokey."""
+    ffprobe = find_tool("ffprobe")
+    r = subprocess.run([ffprobe, "-v", "error", "-skip_frame", "nokey",
+                        "-select_streams", "v:0",
+                        "-show_entries", "frame=pts_time,best_effort_timestamp_time",
+                        "-of", "json", str(path)],
+                       capture_output=True, text=True, timeout=300)
+    if r.returncode != 0:
+        raise RuntimeError(f"could not read keyframes from {Path(path).name}: {(r.stderr or '')[:200]}")
+    try:
+        frames = (json.loads(r.stdout) or {}).get("frames", [])
+    except Exception:
+        raise RuntimeError(f"could not read keyframes from {Path(path).name}")
+    times = set()
+    for fr in frames:
+        raw = fr.get("pts_time") or fr.get("best_effort_timestamp_time")
+        try:
+            t = float(raw)
+        except (TypeError, ValueError):
+            continue
+        if math.isfinite(t) and t >= 0:
+            times.add(round(t, 3))
+    return sorted(times)
+
+
+def max_keyframe_gap(keyframes, duration):
+    pts = sorted(keyframes or [])
+    if duration and pts and pts[-1] < duration:
+        pts = pts + [duration]
+    if len(pts) < 2:
+        return float(duration or 0)
+    return max(b - a for a, b in zip(pts, pts[1:]))
+
+
+def is_coarse(keyframes, duration):
+    return max_keyframe_gap(keyframes, duration) > COARSE_GAP_SEC
+
+
+def _nearest(t, candidates):
+    return min(candidates, key=lambda c: (abs(c - t), c))
+
+
+def snap_range(start, end, keyframes, duration):
+    """Snap [start, end] to keyframes. The end may also snap to the clip
+    duration itself (the file's final packets run to EOF under stream
+    copy). Returns (snapped_start, snapped_end) clamped to the clip."""
+    duration = float(duration)
+    kf = sorted({round(float(k), 3) for k in (keyframes or []) if 0 <= float(k) <= duration}) or [0.0]
+    snapped_start = _nearest(min(max(float(start), 0.0), duration), kf)
+    end_candidates = sorted(set(kf) | {round(duration, 3)})
+    snapped_end = _nearest(min(max(float(end), 0.0), duration), end_candidates)
+    return round(snapped_start, 3), round(snapped_end, 3)
+
+
+def validate_range(start, end, duration, keyframes):
+    """Validate a trim request and return its keyframe-snapped (start, end).
+    Raises ValueError with a plain message; callers must not trust that the
+    client already snapped/clamped, so everything is re-checked here."""
+    for label, v in (("start", start), ("end", end)):
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
+            raise ValueError(f"trim {label} must be a number of seconds")
+    duration = float(duration)
+    if start < 0 or end > duration + 1e-6:
+        raise ValueError(f"trim range is outside the clip (0 to {duration:.1f}s)")
+    if not start < end:
+        raise ValueError("trim start must be before trim end")
+    snapped_start, snapped_end = snap_range(start, end, keyframes, duration)
+    if snapped_end - snapped_start < MIN_TRIM_SEC - 1e-9:
+        raise ValueError("trimmed range is too short (minimum 1 second after snapping to keyframes)")
+    return snapped_start, snapped_end
+
+
+def _load_lib():
+    if LIB.is_file():
+        return json.loads(LIB.read_text(encoding="utf-8"))
+    return {"version": 1, "clips": [], "playlists": [], "game_colors": {}, "game_order": []}
+
+
+def _find_clip(lib, clip_id):
+    if clip_id is None or clip_id == "" or isinstance(clip_id, bool):
+        return None
+    for c in lib.get("clips", []):
+        if str(c.get("id")) == str(clip_id):
+            return c
+    return None
+
+
+def _next_id(lib):
+    """Next clip id in the library's existing style: ints stay ints
+    (max + 1); string-id libraries (e.g. c001, c002) get the next
+    string in the same pattern, so one library never mixes id types
+    (build_index sorts records by id)."""
+    ids = [c.get("id") for c in lib.get("clips", [])]
+    taken = {str(i) for i in ids}
+    int_ids = [i for i in ids if isinstance(i, int) and not isinstance(i, bool)]
+    str_ids = [i for i in ids if isinstance(i, str)]
+    if str_ids and not int_ids:
+        groups = {}
+        for s in str_ids:
+            m = re.fullmatch(r"(.*?)(\d+)", s)
+            if m:
+                prefix, num = m.group(1), m.group(2)
+                g = groups.setdefault(prefix, {"max": 0, "width": 0, "count": 0})
+                g["max"] = max(g["max"], int(num)); g["width"] = max(g["width"], len(num)); g["count"] += 1
+        if groups:
+            prefix, g = max(groups.items(), key=lambda kv: (kv[1]["count"], kv[1]["max"]))
+            n = g["max"] + 1
+            while f"{prefix}{n:0{g['width']}d}" in taken:
+                n += 1
+            return f"{prefix}{n:0{g['width']}d}"
+        n = 1
+        while str(n) in taken:
+            n += 1
+        return str(n)
+    candidate = (max(int_ids) + 1) if int_ids else 1
+    while str(candidate) in taken:
+        candidate += 1
+    return candidate
+
+
+def _rel_to_root(path):
+    root = Path(ROOT).resolve()
+    try:
+        return Path(path).resolve().relative_to(root).as_posix()
+    except Exception:
+        return os.path.relpath(str(path), str(root)).replace("\\", "/")
+
+
+def _clip_src(rec):
+    src = contained_path(ROOT, rec.get("rel_path"))
+    if src is None:
+        raise ValueError(f"record path escapes library: {rec.get('rel_path')!r}")
+    if not src.is_file():
+        raise ValueError(f"clip file missing on disk: {rec.get('rel_path')}")
+    return src
+
+
+def get_trim_info(clip_id):
+    """Duration + keyframes + coarse flag for the trim UI. Raises ValueError
+    (plain message) for unknown/trashed/missing clips."""
+    lib = _load_lib()
+    rec = _find_clip(lib, clip_id)
+    if rec is None:
+        raise ValueError(f"no such clip id {clip_id}")
+    if rec.get("status") == "trashed":
+        raise ValueError("clip is in trash - restore it before trimming")
+    src = _clip_src(rec)
+    info = probe_media(src)
+    keyframes = probe_keyframes(src)
+    gap = max_keyframe_gap(keyframes, info["duration"])
+    return {"id": rec.get("id"), "duration": round(info["duration"], 3),
+            "keyframes": keyframes, "coarse": gap > COARSE_GAP_SEC,
+            "max_gap": round(gap, 3)}
+
+
+def run_ffmpeg_trim(src, dst, start, length, progress_cb=None):
+    """Stream-copy [start, start+length] of src into dst (same container)."""
+    ffmpeg = find_tool("ffmpeg")
+    cmd = [ffmpeg, "-hide_banner", "-loglevel", "error",
+           "-ss", f"{start:.3f}", "-i", str(src),
+           "-t", f"{length:.3f}", "-c", "copy",
+           "-avoid_negative_ts", "make_zero",
+           "-progress", "pipe:1", "-nostats", "-y", str(dst)]
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    tail = deque(maxlen=20)
+    for line in proc.stdout:
+        tail.append(line.rstrip())
+        m = re.match(r"out_time_ms=(\d+)", line.strip())
+        if m and progress_cb and length:
+            pct = max(1, min(99, round(int(m.group(1)) / 1000.0 / length * 100)))
+            progress_cb(10 + int(pct * 0.75), "Trimming copy (stream copy, no re-encode)\u2026")
+    rc = proc.wait()
+    try:
+        proc.stdout.close()
+    except Exception:
+        pass
+    if rc != 0:
+        raise RuntimeError(f"ffmpeg trim failed (exit {rc}): {' | '.join(tail)[-400:]}")
+    if not Path(dst).is_file() or Path(dst).stat().st_size == 0:
+        raise RuntimeError("ffmpeg trim produced no output file")
+
+
+def _slug_for_trim(rec, src):
+    base = (rec.get("slug") or "").strip()
+    if not base or not re.fullmatch(r"[a-z0-9]+(-[a-z0-9]+)*", base):
+        base = re.sub(r"-+", "-", re.sub(r"[^a-z0-9]+", "-", src.stem.lower())).strip("-") or "trimmed-clip"
+    return base if base.endswith("-trimmed") else base + "-trimmed"
+
+
+def do_trim(clip_id, start, end, trash_original=False, progress_cb=None, rebuild=True):
+    """Cut a verified copy of a clip, register it, optionally trash the
+    original. Any failure before the library write leaves the original file
+    and record untouched (the trimmed temp/final file is rolled back)."""
+    def cb(pct, phase):
+        if progress_cb:
+            progress_cb(pct, phase)
+
+    lib = _load_lib()
+    rec = _find_clip(lib, clip_id)
+    if rec is None:
+        raise ValueError(f"no such clip id {clip_id}")
+    if rec.get("status") == "trashed":
+        raise ValueError("clip is in trash - restore it before trimming")
+    src = _clip_src(rec)
+    cb(5, "Checking clip\u2026")
+    info = probe_media(src)
+    keyframes = probe_keyframes(src)
+    snapped_start, snapped_end = validate_range(start, end, info["duration"], keyframes)
+    length = round(snapped_end - snapped_start, 3)
+
+    dest_dir = src.parent
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now()
+    final_name = f"{src.stem}-trimmed-{stamp:%H%M%S}{src.suffix.lower()}"
+    fd, tmp_name = tempfile.mkstemp(prefix=".clipvault-trim-", suffix=src.suffix.lower(), dir=str(dest_dir))
+    os.close(fd)
+    tmp = Path(tmp_name)
+    dest = None
+    try:
+        run_ffmpeg_trim(src, tmp, snapped_start, length, progress_cb)
+        cb(88, "Verifying trimmed copy\u2026")
+        out_info = probe_media(tmp)
+        if abs(out_info["duration"] - length) > DURATION_TOLERANCE_SEC:
+            raise ValueError(
+                f"trimmed copy is {out_info['duration']:.1f}s but the selected range is "
+                f"{length:.1f}s - nothing was saved")
+        dest = unique_dest(dest_dir / final_name)
+        tmp.rename(dest)
+    except Exception:
+        try:
+            tmp.unlink(missing_ok=True)
+        except Exception:
+            pass
+        raise
+
+    # Register the copy (and optionally trash the original) in one atomic
+    # library write. The new record is cloned before the original mutates.
+    new_rec = copy.deepcopy(rec)
+    orig_rel = rec.get("rel_path")
+    orig_status = rec.get("status", "sorted")
+    trashed_dest = None
+    try:
+        if trash_original:
+            cb(92, "Moving original to trash\u2026")
+            TRASH_DIR.mkdir(parents=True, exist_ok=True)
+            trashed_dest = unique_dest(TRASH_DIR / src.name)
+            move_file(src, trashed_dest)
+        size = dest.stat().st_size
+        duration = int(round(out_info["duration"]))
+        new_rec.update({
+            "id": _next_id(lib),
+            "filename": dest.name,
+            "rel_path": _rel_to_root(dest),
+            "slug": _slug_for_trim(rec, src),
+            "size": size,
+            "duration": duration,
+            "fingerprint": fingerprint(size, duration),
+            "status": orig_status,
+            "source": sanitize_text(f"{rec.get('source', '')} +trimmed-{stamp:%Y%m%d-%H%M%S}").strip(),
+        })
+        for k in ("shares", "pre_trash_status", "trashed_from", "trashed_at"):
+            new_rec.pop(k, None)
+        lib.setdefault("clips", []).append(new_rec)
+        if trash_original:
+            rec["pre_trash_status"] = orig_status
+            rec["trashed_from"] = orig_rel
+            rec["status"] = "trashed"
+            rec["trashed_at"] = stamp.isoformat(timespec="seconds")
+            rec["rel_path"] = _rel_to_root(trashed_dest)
+            rec["filename"] = trashed_dest.name
+            rec["source"] = sanitize_text(f"{rec.get('source', '')} +trashed-{stamp:%Y%m%d-%H%M%S}").strip()
+        cb(95, "Saving to library\u2026")
+        atomic_write_json(LIB, lib)
+    except Exception:
+        try:
+            dest.unlink(missing_ok=True)
+        except Exception:
+            pass
+        if trashed_dest is not None and not src.is_file() and trashed_dest.is_file():
+            try:
+                move_file(trashed_dest, src)
+            except Exception:
+                pass
+        raise
+
+    if rebuild:
+        cb(97, "Rebuilding index\u2026")
+        proc = subprocess.run([sys.executable, str(TOOLS / "build_index.py")],
+                              capture_output=True, text=True, timeout=900)
+        if proc.returncode != 0:
+            raise RuntimeError(f"index rebuild failed: {(proc.stderr or '')[-400:]}")
+    cb(100, "Done")
+    return {"ok": True, "clip_id": rec.get("id"), "new_id": new_rec["id"],
+            "filename": dest.name, "rel_path": new_rec["rel_path"],
+            "start": snapped_start, "end": snapped_end,
+            "duration": out_info["duration"], "codec": out_info["codec"],
+            "size": dest.stat().st_size, "trashed_original": bool(trash_original)}
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--id", required=True, help="library clip id")
+    ap.add_argument("--start", type=float, required=True)
+    ap.add_argument("--end", type=float, required=True)
+    ap.add_argument("--trash-original", action="store_true")
+
+    def cb(pct, phase):
+        print(f"[{pct}%] {phase}", file=sys.stderr, flush=True)
+
+    args = ap.parse_args()
+    clip_id = int(args.id) if re.fullmatch(r"-?\d+", args.id or "") else args.id
+    try:
+        result = do_trim(clip_id, args.start, args.end,
+                         trash_original=args.trash_original, progress_cb=cb)
+    except (ValueError, RuntimeError) as e:
+        print(f"trim failed: {e}", file=sys.stderr)
+        return 1
+    print(json.dumps(result, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
