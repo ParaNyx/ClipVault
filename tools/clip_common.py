@@ -1,5 +1,5 @@
 """Shared routing helpers for the clip-library tools."""
-import glob, json, os, re, shutil, statistics, subprocess, time
+import glob, json, os, re, shutil, statistics, subprocess, threading, time, uuid
 from pathlib import Path
 
 # Windows console-flash fix: console-subsystem children (python.exe,
@@ -20,7 +20,34 @@ LIBRARY = Path(os.environ.get("CLIPVAULT_LIBRARY") or (_sibling if _sibling.is_d
 ROOT = LIBRARY  # media library root (legacy alias used for clip paths)
 TOOLS = PROJECT/"tools"
 
-VERSION = "1.4.3"
+VERSION = "1.4.4"
+
+# In-process library lock (1.4.4): serializes load->mutate->write sections
+# of library.json between threads of ONE server process (trim registration,
+# review apply, share save). It is a threading lock only -- it gives no
+# protection against a separate process (CLI tools in another process do
+# not share it); cross-process writers must reload-and-merge before writing
+# (trim registration and the sorter merge-back do). RLock so a caller
+# already holding it (e.g. serve_index's LOCK-ordered review path) may nest.
+LIBRARY_LOCK = threading.RLock()
+
+
+def _winget_package_version(package_name):
+    """Parsed version tuple from a Gyan.FFmpeg WinGet package dir name.
+
+    `Gyan.FFmpeg_7.1.1_x64...` -> (7, 1, 1). Anything else (including
+    look-alike planted names such as `ZZZ.Attacker_9.9`) is unparseable
+    and sorts last within the WinGet Packages tier.
+    """
+    if not isinstance(package_name, str) or not package_name.lower().startswith("gyan.ffmpeg"):
+        return None
+    m = re.search(r"(\d+(?:\.\d+)+)", package_name)
+    if not m:
+        return None
+    try:
+        return tuple(int(p) for p in m.group(1).split("."))
+    except ValueError:
+        return None
 
 
 def find_tool(name, project=None, localappdata=None, home=None):
@@ -29,9 +56,11 @@ def find_tool(name, project=None, localappdata=None, home=None):
     A server launched from the desktop shortcut inherits the environment
     block of whatever launched it (e.g. a long-running Explorer), which
     can predate the PATH entry winget added for Gyan.FFmpeg - so PATH must
-    not be the only place we look. Search order: PATH, tools bundled with
-    this project, WinGet Links, WinGet packages and other known install
-    dirs, then CapCut (incl. recursive) and JianyingPro installs.
+    not be the only place we look. Search order (1.4.4 hardened): PATH,
+    WinGet Links, WinGet Packages sorted by parsed Gyan version descending
+    (unparseable package names last), known install dirs, bundled project
+    folders, then CapCut (incl. recursive) and JianyingPro installs. The
+    exact `<name>.exe` file must exist at a filesystem candidate.
     `project`/`localappdata`/`home` are overridable for tests.
     Raises RuntimeError with an actionable message when nothing is found.
     """
@@ -46,26 +75,50 @@ def find_tool(name, project=None, localappdata=None, home=None):
                      Path(os.environ.get("ProgramW6432") or r"C:\Program Files"),
                      Path(r"C:\Program Files (x86)")]
     dirs = []
-    # Bundled with the project (portable installs that ship their own tools).
-    for base in (proj / "tools" / "ffmpeg" / "bin", proj / "tools" / "ffmpeg",
-                 proj / "ffmpeg" / "bin", proj / "ffmpeg",
-                 proj / "_tools" / "ffmpeg" / "bin", proj / "_tools" / "ffmpeg",
-                 proj / "tools", proj / "_tools"):
-        dirs.append(base / exe)
-    # WinGet shims and packages (Gyan.FFmpeg installs under Packages\...\bin
-    # and only reliably reaches PATH entries of *new* process lineages).
+    # WinGet shims first: the Links dir is winget-managed and beats any
+    # package folder a writer to the Packages dir might plant.
     dirs.append(lad / "Microsoft/WinGet/Links" / exe)
-    for pat in (str(lad / "Microsoft/WinGet/Packages" / "*" / "*" / "bin" / exe),
-                str(lad / "Microsoft/WinGet/Packages" / "*" / "*" / exe),
-                str(lad / "Microsoft/WinGet/Packages" / "*" / exe)):
-        dirs.extend(Path(p) for p in sorted(glob.glob(pat), reverse=True))
-    # Other known install locations.
+    # WinGet packages (Gyan.FFmpeg installs under Packages\...\bin and only
+    # reliably reach PATH entries of *new* process lineages). Order by
+    # parsed Gyan version descending -- never reverse-lexicographic path
+    # order, which let a planted `ZZZ...` folder win over the real install.
+    packages_root = lad / "Microsoft/WinGet/Packages"
+    pkg_cands = []
+    for pat in (str(packages_root / "*" / "*" / "bin" / exe),
+                str(packages_root / "*" / "*" / exe),
+                str(packages_root / "*" / exe)):
+        pkg_cands.extend(Path(p) for p in glob.glob(pat))
+
+    def _pkg_sort_key(cand):
+        try:
+            pkg_name = cand.relative_to(packages_root).parts[0]
+        except (ValueError, IndexError):
+            pkg_name = cand.parent.name
+        ver = _winget_package_version(pkg_name)
+        # Parseable Gyan versions first (descending); unparseable last.
+        return (1, ver or (), str(cand)) if ver else (0, (), str(cand))
+
+    seen_pkg = set()
+    for cand in sorted(pkg_cands, key=_pkg_sort_key, reverse=True):
+        k = str(cand).lower()
+        if k not in seen_pkg:
+            seen_pkg.add(k)
+            dirs.append(cand)
+    # Other known install locations (system-side, before bundled folders).
     for pf in program_files:
         dirs.append(pf / "ffmpeg/bin" / exe)
+    dirs.append(Path(r"C:\ffmpeg\bin") / exe)
     dirs.append(lad / "Programs/ffmpeg/bin" / exe)
     dirs.append(home_p / "scoop/apps/ffmpeg/current/bin" / exe)
     dirs.append(home_p / "scoop/shims" / exe)
     dirs.append(Path(r"C:\ProgramData\chocolatey\bin") / exe)
+    # Bundled with the project (portable installs that ship their own
+    # tools) -- only when no system-side install was found above. Bare
+    # `tools/<exe>` / `_tools/<exe>` spots are deliberately not searched.
+    for base in (proj / "tools" / "ffmpeg" / "bin", proj / "tools" / "ffmpeg",
+                 proj / "ffmpeg" / "bin", proj / "ffmpeg",
+                 proj / "_tools" / "ffmpeg" / "bin", proj / "_tools" / "ffmpeg"):
+        dirs.append(base / exe)
     # CapCut (and its Chinese sibling JianyingPro): version folders directly
     # under Apps, plus a recursive pass in case the binary sits deeper.
     for root_name in ("CapCut", "JianyingPro"):
@@ -91,14 +144,25 @@ def find_tool(name, project=None, localappdata=None, home=None):
 
 
 def parse_version(text):
-    """Parse 'v1.2.3' / '1.2.3' into (1, 2, 3); return None if not numeric dotted."""
-    s = (text or "").strip()
+    """Parse 'v1.2.3' / '1.2.3' into (1, 2, 3); return None if not numeric dotted.
+
+    Non-string input and components longer than 9 digits are rejected
+    (None) instead of raising: a hostile/malformed upstream response
+    (e.g. a 5000-digit component exceeds int()'s digit limit) must never
+    crash the update handler.
+    """
+    if not isinstance(text, str):
+        return None
+    s = text.strip()
     if s[:1] in ("v", "V"):
         s = s[1:]
     parts = s.split(".")
-    if not parts or any(not p.isdigit() for p in parts):
+    if not parts or any(not p.isdigit() or len(p) > 9 for p in parts):
         return None
-    return tuple(int(p) for p in parts)
+    try:
+        return tuple(int(p) for p in parts)
+    except ValueError:
+        return None
 
 
 def is_newer_version(latest, current=VERSION):
@@ -113,8 +177,8 @@ def is_newer_version(latest, current=VERSION):
 
 def pick_release_asset(assets):
     """Pick the downloadable ClipVault zip asset from a release's assets list."""
-    cands = [a for a in (assets or [])
-             if str(a.get("name", "")).lower().startswith("clipvault-")
+    cands = [a for a in (assets or []) if isinstance(a, dict)
+             and str(a.get("name", "")).lower().startswith("clipvault-")
              and str(a.get("name", "")).lower().endswith(".zip")]
     return cands[0] if cands else None
 
@@ -259,12 +323,26 @@ def atomic_write_json(path, data):
     readers see either the old complete file or the new complete file.
     """
     path = Path(path)
-    tmp = path.with_name(path.name + f".tmp.{os.getpid()}")
+    # Unique per call (pid + thread + random): threads in one server
+    # process share the pid, so a pid-only temp name could collide when
+    # concurrent writers (trim worker + review) write at the same time.
+    tmp = path.with_name(path.name + f".tmp.{os.getpid()}.{threading.get_ident()}.{uuid.uuid4().hex[:12]}")
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(data, f, indent=2, ensure_ascii=False)
         f.flush()
         os.fsync(f.fileno())
-    os.replace(tmp, path)
+    # Windows: replacing a destination another thread/process has momentarily
+    # open can raise PermissionError; retry briefly (as move_file does)
+    # instead of failing the whole library write.
+    last = None
+    for attempt in range(20):
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError as e:
+            last = e
+            time.sleep(0.05 * (attempt + 1))
+    raise PermissionError(f"could not replace {path} after retries: {last}")
 
 
 def contained_path(root, rel):
@@ -416,12 +494,15 @@ def sanitize_text(s):
     return s
 
 def write_last_sort(ids, label):
-    """Record which clips were just sorted/restored so the index can badge them NEW."""
-    import json
+    """Record which clips were just sorted/restored so the index can badge them NEW.
+
+    Written via atomic_write_json (unique per-call temp + replace) so a
+    crash mid-write can never leave a truncated last-sort.json behind.
+    """
     from datetime import datetime
     if not ids:
         return
     data = {"ts": datetime.now().isoformat(timespec="seconds"), "ids": list(ids), "label": label}
     out = TOOLS/"last-sort.json"
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    atomic_write_json(out, data)

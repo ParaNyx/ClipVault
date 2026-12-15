@@ -11,13 +11,13 @@ get_trim_info() so the UI can say so honestly.
 Used by serve_index.py (POST /api/trim, GET /api/trim-keyframes):
   python trim.py --id 42 --start 12 --end 47 [--trash-original]
 """
-import argparse, copy, json, math, os, re, subprocess, sys, tempfile
+import argparse, copy, json, math, os, re, subprocess, sys, tempfile, threading
 from collections import deque
 from pathlib import Path
 from datetime import datetime
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from clip_common import (LIBRARY, NO_WINDOW_FLAGS, PROJECT, atomic_write_json, contained_path,  # noqa: E402
+from clip_common import (LIBRARY, LIBRARY_LOCK, NO_WINDOW_FLAGS, PROJECT, atomic_write_json, contained_path,  # noqa: E402
                          find_tool, fingerprint, move_file, sanitize_text, unique_dest,
                          write_last_sort)
 
@@ -84,6 +84,74 @@ def probe_keyframes(path):
         if math.isfinite(t) and t >= 0:
             times.add(round(t, 3))
     return sorted(times)
+
+
+# --- Probe cache (1.4.4) -------------------------------------------------
+# Media-info and keyframe probes are the expensive part of every trim
+# request (up to 300s for probe_keyframes). The trim UI probes on open,
+# start_trim validates, and do_trim used to probe a third time -- 3x full
+# ffprobe scans per UI trim. Results are cached in-process keyed by
+# (resolved path, size, mtime_ns), so an unchanged file probes once and a
+# changed file (size or mtime differs) re-probes. Bounded: the cache is
+# cleared wholesale when it would exceed PROBE_CACHE_MAX entries.
+PROBE_CACHE_MAX = 32
+_PROBE_CACHE = {}
+_PROBE_CACHE_LOCK = threading.Lock()
+
+
+def _probe_cache_key(path):
+    p = Path(path).resolve()
+    st = p.stat()
+    return (str(p), st.st_size, st.st_mtime_ns)
+
+
+def clear_probe_cache():
+    with _PROBE_CACHE_LOCK:
+        _PROBE_CACHE.clear()
+
+
+def _probe_cache_get(key, kind):
+    with _PROBE_CACHE_LOCK:
+        entry = _PROBE_CACHE.get(key)
+        if entry is not None and kind in entry:
+            return copy.deepcopy(entry[kind])
+    return None
+
+
+def _probe_cache_put(key, kind, value):
+    with _PROBE_CACHE_LOCK:
+        if len(_PROBE_CACHE) >= PROBE_CACHE_MAX and key not in _PROBE_CACHE:
+            _PROBE_CACHE.clear()
+        entry = _PROBE_CACHE.setdefault(key, {})
+        entry[kind] = copy.deepcopy(value)
+
+
+def probe_media_cached(path):
+    """probe_media with the in-process cache (unchanged files probe once)."""
+    try:
+        key = _probe_cache_key(path)
+    except OSError:
+        return probe_media(path)
+    hit = _probe_cache_get(key, "media")
+    if hit is not None:
+        return hit
+    info = probe_media(path)
+    _probe_cache_put(key, "media", info)
+    return info
+
+
+def probe_keyframes_cached(path):
+    """probe_keyframes with the in-process cache (unchanged files probe once)."""
+    try:
+        key = _probe_cache_key(path)
+    except OSError:
+        return probe_keyframes(path)
+    hit = _probe_cache_get(key, "keyframes")
+    if hit is not None:
+        return hit
+    keyframes = probe_keyframes(path)
+    _probe_cache_put(key, "keyframes", keyframes)
+    return keyframes
 
 
 def max_keyframe_gap(keyframes, duration):
@@ -293,8 +361,8 @@ def get_trim_info(clip_id):
     if rec.get("status") == "trashed":
         raise ValueError("clip is in trash - restore it before trimming")
     src = _clip_src(rec)
-    info = probe_media(src)
-    keyframes = probe_keyframes(src)
+    info = probe_media_cached(src)
+    keyframes = probe_keyframes_cached(src)
     gap = max_keyframe_gap(keyframes, info["duration"])
     return {"id": rec.get("id"), "duration": round(info["duration"], 3),
             "keyframes": keyframes, "coarse": gap > COARSE_GAP_SEC,
@@ -337,13 +405,21 @@ def _slug_for_trim(rec, src):
 
 
 def do_trim(clip_id, start, end, trash_original=False, progress_cb=None, rebuild=True,
-            playlist_id=None, playlist_ids=None, new_playlist_names=None):
+            playlist_id=None, playlist_ids=None, new_playlist_names=None,
+            validated_info=None):
     """Cut a verified copy of a clip, register it, optionally trash the
     original, and optionally add the copy to selected playlists (creating
     any pending new playlists in the same atomic library write - never a
     separate create, so a failed trim leaves no orphan empty playlist).
     Any failure before the library write leaves the original file and
-    record untouched (the trimmed temp/final file is rolled back)."""
+    record untouched (the trimmed temp/final file is rolled back).
+
+    The registration phase re-loads library.json fresh under the shared
+    in-process LIBRARY_LOCK (see clip_common) immediately before writing,
+    so concurrent edits made during probing/cutting are preserved.
+    `validated_info` (server path) threads start_trim's probe results in
+    so media+keyframes are not re-probed; direct CLI calls probe via the
+    cache instead."""
     def cb(pct, phase):
         if progress_cb:
             progress_cb(pct, phase)
@@ -362,8 +438,22 @@ def do_trim(clip_id, start, end, trash_original=False, progress_cb=None, rebuild
         raise ValueError("clip is in trash - restore it before trimming")
     src = _clip_src(rec)
     cb(5, "Checking clip\u2026")
-    info = probe_media(src)
-    keyframes = probe_keyframes(src)
+    if validated_info is not None:
+        # Server path: start_trim already probed (cached) and validated;
+        # thread that info through instead of re-probing media+keyframes.
+        # Shape is checked here so a bad prefetched value fails plainly
+        # and falls back to the cached probes below.
+        try:
+            _vdur = float(validated_info["duration"])
+            _vkf = [float(k) for k in validated_info["keyframes"]]
+            info = {"duration": _vdur}
+            keyframes = _vkf
+        except (TypeError, ValueError, KeyError):
+            info = probe_media_cached(src)
+            keyframes = probe_keyframes_cached(src)
+    else:
+        info = probe_media_cached(src)
+        keyframes = probe_keyframes_cached(src)
     snapped_start, snapped_end = validate_range(start, end, info["duration"], keyframes)
     length = round(snapped_end - snapped_start, 3)
 
@@ -393,74 +483,96 @@ def do_trim(clip_id, start, end, trash_original=False, progress_cb=None, rebuild
         raise
 
     # Register the copy (and optionally trash the original) in one atomic
-    # library write. The new record is cloned before the original mutates.
-    new_rec = copy.deepcopy(rec)
-    orig_rel = rec.get("rel_path")
-    orig_status = rec.get("status", "sorted")
+    # library write. The probe/cut above may have taken minutes, during
+    # which concurrent Favorite/playlist/review edits may have landed in
+    # library.json -- so registration RE-LOADS the library fresh under the
+    # shared in-process library lock and merges the trim mutations (new
+    # record cloned from the FRESH original, playlist memberships/creations,
+    # trash-original fields) into that fresh snapshot immediately before
+    # the single atomic write. If the original clip vanished or was
+    # trashed concurrently, fail plainly and roll back the trimmed file.
+    new_rec = None
     trashed_dest = None
+    fresh_src = src
     applied_playlists = []
     try:
-        if trash_original:
-            cb(92, "Moving original to trash\u2026")
-            TRASH_DIR.mkdir(parents=True, exist_ok=True)
-            trashed_dest = unique_dest(TRASH_DIR / src.name)
-            move_file(src, trashed_dest)
-        size = dest.stat().st_size
-        duration = int(round(out_info["duration"]))
-        new_rec.update({
-            "id": _next_id(lib),
-            "filename": dest.name,
-            "rel_path": _rel_to_root(dest),
-            "slug": _slug_for_trim(rec, src),
-            "size": size,
-            "duration": duration,
-            "fingerprint": fingerprint(size, duration),
-            "status": orig_status,
-            "trimmed": True,
-            "trimmed_from": rec.get("id"),
-            "source": sanitize_text(f"{rec.get('source', '')} +trimmed-{stamp:%Y%m%d-%H%M%S}").strip(),
-        })
-        for k in ("shares", "pre_trash_status", "trashed_from", "trashed_at"):
-            new_rec.pop(k, None)
-        lib.setdefault("clips", []).append(new_rec)
-        # Playlists, in the SAME single atomic write as the copy
-        # registration (and any trash-original mutation below): add the
-        # new id to every selected playlist (no duplicate memberships),
-        # then create pending new playlists already containing the copy.
-        pls = lib.setdefault("playlists", [])
-        for pl in playlist_recs:
-            clip_ids = pl.setdefault("clip_ids", []) or []
-            pl["clip_ids"] = clip_ids
-            if not any(str(cid) == str(new_rec["id"]) for cid in clip_ids):
-                clip_ids.append(new_rec["id"])
-            applied_playlists.append({"id": pl.get("id"), "name": pl.get("name")})
-        for name in new_names:
-            pid = f"pl-{int(datetime.now().timestamp() * 1000)}"
-            while any(isinstance(p, dict) and str(p.get("id")) == pid for p in pls):
-                pid += "x"
-            new_pl = {"id": pid, "name": name, "kind": "custom",
-                      "clip_ids": [new_rec["id"]], "color": None,
-                      "created": datetime.now().isoformat(timespec="seconds")}
-            pls.append(new_pl)
-            applied_playlists.append({"id": pid, "name": name})
-        if trash_original:
-            rec["pre_trash_status"] = orig_status
-            rec["trashed_from"] = orig_rel
-            rec["status"] = "trashed"
-            rec["trashed_at"] = stamp.isoformat(timespec="seconds")
-            rec["rel_path"] = _rel_to_root(trashed_dest)
-            rec["filename"] = trashed_dest.name
-            rec["source"] = sanitize_text(f"{rec.get('source', '')} +trashed-{stamp:%Y%m%d-%H%M%S}").strip()
-        cb(95, "Saving to library\u2026")
-        atomic_write_json(LIB, lib)
+        with LIBRARY_LOCK:
+            fresh_lib = _load_lib()
+            fresh_rec = _find_clip(fresh_lib, clip_id)
+            if fresh_rec is None:
+                raise ValueError(f"no such clip id {clip_id} (it was removed while trimming - nothing was saved)")
+            if fresh_rec.get("status") == "trashed":
+                raise ValueError("clip was trashed while trimming - nothing was saved")
+            fresh_src = _clip_src(fresh_rec)
+            fresh_playlist_recs, fresh_new_names = validate_playlists(
+                fresh_lib, playlist_ids=playlist_ids,
+                new_playlist_names=new_playlist_names, playlist_id=playlist_id)
+            # Clone from the FRESH original record, before it mutates.
+            new_rec = copy.deepcopy(fresh_rec)
+            orig_rel = fresh_rec.get("rel_path")
+            orig_status = fresh_rec.get("status", "sorted")
+            if trash_original:
+                cb(92, "Moving original to trash\u2026")
+                TRASH_DIR.mkdir(parents=True, exist_ok=True)
+                trashed_dest = unique_dest(TRASH_DIR / fresh_src.name)
+                move_file(fresh_src, trashed_dest)
+            size = dest.stat().st_size
+            duration = int(round(out_info["duration"]))
+            new_rec.update({
+                "id": _next_id(fresh_lib),
+                "filename": dest.name,
+                "rel_path": _rel_to_root(dest),
+                "slug": _slug_for_trim(fresh_rec, fresh_src),
+                "size": size,
+                "duration": duration,
+                "fingerprint": fingerprint(size, duration),
+                "status": orig_status,
+                "trimmed": True,
+                "trimmed_from": fresh_rec.get("id"),
+                "source": sanitize_text(f"{fresh_rec.get('source', '')} +trimmed-{stamp:%Y%m%d-%H%M%S}").strip(),
+            })
+            for k in ("shares", "pre_trash_status", "trashed_from", "trashed_at"):
+                new_rec.pop(k, None)
+            fresh_lib.setdefault("clips", []).append(new_rec)
+            # Playlists, in the SAME single atomic write as the copy
+            # registration (and any trash-original mutation below): add the
+            # new id to every selected playlist (no duplicate memberships),
+            # then create pending new playlists already containing the copy.
+            pls = fresh_lib.setdefault("playlists", [])
+            for pl in fresh_playlist_recs:
+                clip_ids = pl.setdefault("clip_ids", []) or []
+                pl["clip_ids"] = clip_ids
+                if not any(str(cid) == str(new_rec["id"]) for cid in clip_ids):
+                    clip_ids.append(new_rec["id"])
+                applied_playlists.append({"id": pl.get("id"), "name": pl.get("name")})
+            for name in fresh_new_names:
+                pid = f"pl-{int(datetime.now().timestamp() * 1000)}"
+                while any(isinstance(pp, dict) and str(pp.get("id")) == pid for pp in pls):
+                    pid += "x"
+                new_pl = {"id": pid, "name": name, "kind": "custom",
+                          "clip_ids": [new_rec["id"]], "color": None,
+                          "created": datetime.now().isoformat(timespec="seconds")}
+                pls.append(new_pl)
+                applied_playlists.append({"id": pid, "name": name})
+            if trash_original:
+                fresh_rec["pre_trash_status"] = orig_status
+                fresh_rec["trashed_from"] = orig_rel
+                fresh_rec["status"] = "trashed"
+                fresh_rec["trashed_at"] = stamp.isoformat(timespec="seconds")
+                fresh_rec["rel_path"] = _rel_to_root(trashed_dest)
+                fresh_rec["filename"] = trashed_dest.name
+                fresh_rec["source"] = sanitize_text(f"{fresh_rec.get('source', '')} +trashed-{stamp:%Y%m%d-%H%M%S}").strip()
+            cb(95, "Saving to library\u2026")
+            atomic_write_json(LIB, fresh_lib)
+            rec = fresh_rec
     except Exception:
         try:
             dest.unlink(missing_ok=True)
         except Exception:
             pass
-        if trashed_dest is not None and not src.is_file() and trashed_dest.is_file():
+        if trashed_dest is not None and not fresh_src.is_file() and trashed_dest.is_file():
             try:
-                move_file(trashed_dest, src)
+                move_file(trashed_dest, fresh_src)
             except Exception:
                 pass
         raise

@@ -19,18 +19,11 @@ from pathlib import Path
 from datetime import datetime
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from clip_common import LIBRARY, NO_WINDOW_FLAGS, PROJECT, contained_path  # noqa: E402
+from clip_common import LIBRARY, LIBRARY_LOCK, NO_WINDOW_FLAGS, PROJECT, atomic_write_json, contained_path, find_tool  # noqa: E402,F401
 
 LIB = PROJECT/"library.json"
 CATBOX_LIMIT = 195 * 1024 * 1024  # Catbox's limit is 200 MB; keep a safety margin
-
-def find_tool(name):
-    w = shutil.which(name)
-    if w: return w
-    import glob
-    cands = sorted(glob.glob(str(Path.home() / "AppData/Local/CapCut/Apps" / "*" / f"{name}.exe")), reverse=True)
-    if cands: return cands[0]
-    raise RuntimeError(f"{name} not found (PATH or CapCut Apps)")
+RESPONSE_MAX_BYTES = 1024 * 1024  # Catbox upload reply is a short URL; cap the read
 
 def probe(path):
     ffprobe = find_tool("ffprobe")
@@ -151,7 +144,11 @@ def _multipart_upload(url, filepath, fields, file_field, progress_cb=None):
             send(chunk)
     send(footer)
     resp = conn.getresponse()
-    body = resp.read().decode("utf-8", errors="replace")
+    raw = resp.read(RESPONSE_MAX_BYTES + 1)
+    if len(raw) > RESPONSE_MAX_BYTES:
+        conn.close()
+        raise RuntimeError(f"upload failed: response too large (over {RESPONSE_MAX_BYTES} bytes)")
+    body = raw.decode("utf-8", errors="replace")
     conn.close()
     if resp.status not in (200, 201):
         raise RuntimeError(f"upload failed HTTP {resp.status}: {body[:300]}")
@@ -258,9 +255,7 @@ def load_lib():
     return json.loads(LIB.read_text(encoding="utf-8"))
 
 def save_lib(lib):
-    tmp = LIB.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(lib, indent=2, ensure_ascii=False), encoding="utf-8")
-    tmp.replace(LIB)
+    atomic_write_json(LIB, lib)
 
 def share_record(record, progress_cb=None, dry_run=False):
     src = contained_path(LIBRARY, record.get("rel_path"))
@@ -270,13 +265,16 @@ def share_record(record, progress_cb=None, dry_run=False):
         raise FileNotFoundError(f"clip file missing: {src}")
     share = share_file(src, progress_cb=progress_cb, dry_run=dry_run)
     if not dry_run:
-        lib = load_lib()
-        for c in lib["clips"]:
-            if c["id"] == record["id"]:
-                shares = c.setdefault("shares", [])
-                shares.insert(0, share)
-                break
-        save_lib(lib)
+        # Reload + mutate + save under the shared in-process library lock
+        # (fresh load here, after the long upload, so concurrent edits land).
+        with LIBRARY_LOCK:
+            lib = load_lib()
+            for c in lib["clips"]:
+                if c["id"] == record["id"]:
+                    shares = c.setdefault("shares", [])
+                    shares.insert(0, share)
+                    break
+            save_lib(lib)
     return share
 
 def main():

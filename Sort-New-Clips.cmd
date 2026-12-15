@@ -2,8 +2,6 @@
 title Clip Vault - Sort New Clips (fallback launcher)
 setlocal
 cd /d "%~dp0"
-set "OCEXE=%LOCALAPPDATA%\Programs\ai.opencode.desktop\resources\opencode-cli.exe"
-if not exist "%OCEXE%" set "OCEXE=opencode"
 if defined CLIPVAULT_LIBRARY (set "LIBRARY=%CLIPVAULT_LIBRARY%") else (set "LIBRARY=%~dp0..\CLIPS")
 if not exist "%LIBRARY%\_inbox" mkdir "%LIBRARY%\_inbox"
 set "FOUND="
@@ -18,19 +16,17 @@ if not defined FOUND (
   exit /b 0
 )
 echo.
-echo  Sorting new clips - OpenCode worker starting...
+echo  Sorting new clips - caged OpenCode worker starting...
 echo.
-if not defined CLIPVAULT_SORTER_MODEL set "CLIPVAULT_SORTER_MODEL=opencode/muse-ember-1.1-free"
-if "%CLIPVAULT_SORTER_MODEL%"=="default" goto :defaultmodel
-echo Using sorter model %CLIPVAULT_SORTER_MODEL% ...
-"%OCEXE%" run --model "%CLIPVAULT_SORTER_MODEL%" --auto --title "Clip Sorter Worker" "Process new clips in %LIBRARY%\_inbox by following %~dp0tools\WORKER.md exactly. Report a short summary when done."
-if not errorlevel 1 goto :done
+rem The worker is spawned by tools\sort_once.py, which writes + preflight-
+rem verifies the permission cage in a dedicated worker dir and runs the
+rem worker from there. This launcher never spawns the worker directly.
+set "CLIPVAULT_LIBRARY=%LIBRARY%"
+python "%~dp0tools\sort_once.py"
+set "RC=%ERRORLEVEL%"
 echo.
-echo  Pinned sorter model failed - retrying with your OpenCode default model...
-:defaultmodel
-"%OCEXE%" run --standalone --auto --title "Clip Sorter Worker" "Process new clips in %LIBRARY%\_inbox by following %~dp0tools\WORKER.md exactly. Report a short summary when done."
-:done
-echo.
+if not "%RC%"=="0" echo  Sorter did not finish cleanly (exit %RC%). See the message above.
 echo  Done.
 echo.
 pause
+exit /b %RC%

@@ -9,12 +9,12 @@ downloads review-decisions.json when opened as a plain file.
 """
 import json, re, sys, shutil, subprocess, html, glob, os, csv, hashlib, colorsys
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, urlparse
 from datetime import datetime, timedelta
 from concurrent.futures import ThreadPoolExecutor
 
 PROJECT = Path(__file__).resolve().parent.parent   # repo root (e.g. <repo>)
-from clip_common import LIBRARY as ROOT, NO_WINDOW_FLAGS, VERSION, contained_path, find_tool as _shared_find_tool, is_trimmed_record
+from clip_common import LIBRARY as ROOT, NO_WINDOW_FLAGS, VERSION, atomic_write_json, contained_path, find_tool as _shared_find_tool, is_trimmed_record
 LIB = PROJECT/"library.json"
 THUMBS = PROJECT/"thumbs"; THUMBS.mkdir(exist_ok=True)
 GAME_ORDER = ["Review", "DayZ", "Rob Run", "Wardogs", "Montages", "Desktop", "Trash"]
@@ -49,19 +49,25 @@ def purge_expired_trash(lib):
         keep.append(c)
     if purged:
         lib["clips"] = keep
-        tmp = LIB.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(lib, indent=2, ensure_ascii=False), encoding="utf-8")
-        tmp.replace(LIB)
+        atomic_write_json(LIB, lib)
         print(f"auto-purged {purged} expired trash clip(s) (>30 days)")
     return lib
+
+# Small clock-skew allowance for last-sort timestamps: a stamp more than
+# this far in the future is treated as expired, so a future-dated
+# last-sort.json can never pin NEW badges forever.
+LAST_SORT_FUTURE_SKEW_SEC = 300
 
 def load_last_sort():
     p = PROJECT/"tools"/"last-sort.json"
     try:
         d = json.loads(p.read_text(encoding="utf-8"))
         ts = datetime.fromisoformat(d["ts"])
-        if (datetime.now() - ts).total_seconds() <= 24*3600:
-            return set(d.get("ids") or []), d.get("ts", ""), d.get("label", "")
+        age = (datetime.now() - ts).total_seconds()
+        if age <= 24*3600 and age >= -LAST_SORT_FUTURE_SKEW_SEC:
+            raw_ids = d.get("ids")
+            ids = {i for i in raw_ids if isinstance(i, (int, str))} if isinstance(raw_ids, list) else set()
+            return ids, d.get("ts", ""), d.get("label", "")
     except Exception:
         pass
     return set(), "", ""
@@ -84,10 +90,55 @@ def json_for_html(obj):
             .replace("&", bs + "u0026").replace("'", bs + "u0027"))
 
 
+_COLOR_HEX_RE = re.compile(r"^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$")
+_COLOR_RGB_RE = re.compile(r"^rgba?\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}\s*(?:,\s*(?:0|1|0?\.\d+|\d{1,3}%)\s*)?\)$", re.IGNORECASE)
+_COLOR_HSL_RE = re.compile(r"^hsla?\(\s*\d{1,3}(?:\.\d+)?(?:deg)?\s*,\s*\d{1,3}%\s*,\s*\d{1,3}%\s*(?:,\s*(?:0|1|0?\.\d+|\d{1,3}%)\s*)?\)$", re.IGNORECASE)
+
+def valid_css_color(value, fallback=None):
+    """Return `value` only if it is a plain CSS colour (#rgb/#rrggbb,
+    rgb()/rgba(), hsl()/hsla()); otherwise return `fallback`. Library
+    colours are attacker-shaped in an imported library.json, so they are
+    never raw-interpolated into style attributes without this check."""
+    if isinstance(value, str):
+        s = value.strip()
+        if _COLOR_HEX_RE.match(s) or _COLOR_RGB_RE.match(s) or _COLOR_HSL_RE.match(s):
+            return s
+    return fallback
+
+def safe_http_url(url):
+    """Return `url` only for http/https URLs with a host; else "".
+
+    Share URLs from an imported library must never reach an href with a
+    `javascript:` (or similar) scheme."""
+    if not isinstance(url, str):
+        return ""
+    u = url.strip()
+    try:
+        p = urlparse(u)
+    except Exception:
+        return ""
+    return u if p.scheme.lower() in ("http", "https") and p.netloc else ""
+
+def sanitized_shares(shares):
+    """Share records safe to emit: dict entries whose URL is http(s)."""
+    out = []
+    for s in shares or []:
+        if not isinstance(s, dict):
+            continue
+        u = safe_http_url(s.get("url"))
+        if u:
+            out.append({**s, "url": u})
+    return out
+
+
 def csv_safe(v):
-    """Prefix spreadsheet-formula leading characters so cells stay text."""
+    """Prefix spreadsheet-formula leading characters so cells stay text.
+
+    Leading whitespace/control characters are stripped before the test,
+    so ` =cmd` cannot slip a formula past the prefix as plain text."""
     s = "" if v is None else str(v)
-    return "'" + s if s[:1] in ("=", "+", "-", "@", "\t", "\r") else s
+    stripped = s.lstrip(" \t\r\n\v\f\x00\x01\x02\x03\x04\x05\x06\x07\x08\x0e\x0f\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19\x1a\x1b\x1c\x1d\x1e\x1f\x7f")
+    return "'" + stripped if stripped[:1] in ("=", "+", "-", "@", "|", "%") else s
 
 
 def find_ffmpeg():
@@ -209,7 +260,10 @@ def main():
     playlists = lib.get("playlists") or []
     game_colors = lib.get("game_colors") or {}
     def section_color(name):
-        return game_colors.get(name) or ACCENTS.get(name) or default_color(name)
+        col = valid_css_color(game_colors.get(name))
+        if col:
+            return col
+        return ACCENTS.get(name) or default_color(name)
     pl_membership = {}
     for pl in playlists:
         for cid in pl.get("clip_ids", []) or []:
@@ -293,11 +347,8 @@ def main():
         favbtn = "" if is_trash else (
             f'<button type="button" class="favbtn{" on" if c.get("favorite") else ""}" '
             f'title="Favorite">{"★" if c.get("favorite") else "☆"}</button>')
-        share_url = ""
-        if c.get("shares"):
-            u0 = (c.get("shares") or [{}])[0].get("url") or ""
-            if u0.startswith("http"):
-                share_url = u0
+        safe_shares = sanitized_shares(c.get("shares"))
+        share_url = safe_http_url(safe_shares[0].get("url")) if safe_shares else ""
         uploaded_badge = '<span class="upbadge">LINKED</span>' if (share_url and not is_trash) else ""
         trimmed_badge = '<span class="badge trimmedbadge">TRIMMED</span>' if is_trimmed_record(c) else ""
         cardlink = (f'<a class="cardlink" href="{html.escape(share_url, quote=True)}" target="_blank" '
@@ -305,7 +356,7 @@ def main():
         return (
             f'<article class="card{" review" if c.get("status")=="review" else ""}{" trashcard" if is_trash else ""}{" newclip" if c.get("_new") else ""}{"" if c["_exists"] else " missing"}" '
             f'style="--accent:{section_color(c["_section"])}" '
-            f'data-id="{c["id"]}" data-game="{accent_game}" data-status="{html.escape(c.get("status","sorted"), quote=True)}" data-new="{"1" if c.get("_new") else "0"}" data-fav="{"1" if c.get("favorite") else "0"}" data-uploaded="{"1" if share_url else "0"}" data-trimmed="{"1" if is_trimmed_record(c) else "0"}" data-playlists="{",".join(pl_membership.get(c["id"], []))}" data-shares="{html.escape(json.dumps(c.get("shares") or []), quote=True)}" '
+            f'data-id="{html.escape(str(c["id"]), quote=True)}" data-game="{accent_game}" data-status="{html.escape(c.get("status","sorted"), quote=True)}" data-new="{"1" if c.get("_new") else "0"}" data-fav="{"1" if c.get("favorite") else "0"}" data-uploaded="{"1" if share_url else "0"}" data-trimmed="{"1" if is_trimmed_record(c) else "0"}" data-playlists="{",".join(html.escape(str(pid), quote=True) for pid in pl_membership.get(c["id"], []))}" data-shares="{html.escape(json.dumps(safe_shares), quote=True)}" '
             f'data-epoch="{c["_epoch"]}" data-duration="{int(c.get("duration") or 0)}" data-name="{html.escape(c["filename"].lower(), quote=True)}" '
             f'data-search="{search}" data-video="{video}" data-title="{html.escape(c["filename"], quote=True)}" '
             f'data-desc="{html.escape(c["description"], quote=True)}" '
@@ -393,7 +444,7 @@ def main():
     for pl in playlists:
         pid = pl.get("id") or ""
         pname = pl.get("name") or "Playlist"
-        pcol = pl.get("color") or default_color(pname)
+        pcol = valid_css_color(pl.get("color")) or default_color(pname)
         cnt = sum(1 for cid in (pl.get("clip_ids") or []) if cid in display_ids)
         playlist_data.append({"id": pid, "name": pname, "color": pcol})
         playlist_buttons += (
@@ -1440,11 +1491,14 @@ function mediaUrl(rel){ return location.protocol.startsWith('http') ? '/media/'+
 function renderShares(list){
   lbShareBox.innerHTML='';
   if(!list||!list.length){ lbShareBox.hidden=true; return; }
-  lbShareBox.hidden=false;
   const s=list[0];
-  const a=document.createElement('a'); a.href=s.url; a.target='_blank'; a.rel='noopener'; a.textContent=s.url;
+  let safeUrl='';
+  try{ const u=new URL(s.url); if(u.protocol==='http:'||u.protocol==='https:') safeUrl=u.href; }catch(e){}
+  if(!safeUrl){ lbShareBox.hidden=true; return; }
+  lbShareBox.hidden=false;
+  const a=document.createElement('a'); a.href=safeUrl; a.target='_blank'; a.rel='noopener'; a.textContent=safeUrl;
   const cp=document.createElement('button'); cp.type='button'; cp.className='chipbtn'; cp.textContent='Copy link';
-  cp.addEventListener('click',async()=>{ try{ await navigator.clipboard.writeText(s.url); showToast('Share link copied.'); }catch(e){ showToast(s.url); } });
+  cp.addEventListener('click',async()=>{ try{ await navigator.clipboard.writeText(safeUrl); showToast('Share link copied.'); }catch(e){ showToast(safeUrl); } });
   const meta=document.createElement('span'); meta.className='lb-share-meta';
   const parts=[]; if(s.compressed) parts.push('compressed'); if(s.shared_at) parts.push(String(s.shared_at).slice(0,10));
   meta.textContent=parts.join(' · ');
@@ -1468,7 +1522,7 @@ async function pollShare(clipId){
             const wasUploaded=current.dataset.uploaded==='1';
             current.dataset.uploaded='1';
             if(!current.querySelector('.upbadge')){ const b=document.createElement('span'); b.className='upbadge'; b.textContent='LINKED'; const tw=current.querySelector('.thumbwrap'); if(tw) tw.appendChild(b); }
-            if(!current.querySelector('.cardlink') && job.share.url){ const a=document.createElement('a'); a.className='cardlink'; a.href=job.share.url; a.target='_blank'; a.rel='noopener'; a.title=job.share.url; a.textContent='Link'; const mt=current.querySelector('.meta'); if(mt) mt.appendChild(a); }
+            if(!current.querySelector('.cardlink') && job.share.url){ try{ const u=new URL(job.share.url); if(u.protocol==='http:'||u.protocol==='https:'){ const a=document.createElement('a'); a.className='cardlink'; a.href=u.href; a.target='_blank'; a.rel='noopener'; a.title=u.href; a.textContent='Link'; const mt=current.querySelector('.meta'); if(mt) mt.appendChild(a); } }catch(e){} }
             if(!wasUploaded){ const upBtn=document.querySelector('.fbtn[data-filter="Uploaded"]'); if(upBtn){ const m=upBtn.textContent.match(/\\((\\d+)\\)/); if(m) upBtn.textContent='Uploaded ('+(+m[1]+1)+')'; } }
           }
         }
@@ -1989,7 +2043,7 @@ try{
 </script></body></html>
 """
 
-    games_label = " · ".join(f"{g} {counts[g]}" for g in present if g != "Review")
+    games_label = " · ".join(f"{html.escape(g)} {counts[g]}" for g in present if g != "Review")
     if counts.get("Review"):
         games_label += f" · Review {counts['Review']}"
     page = (page

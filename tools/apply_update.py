@@ -139,13 +139,18 @@ def wait_for_port_free(port, timeout=60):
 
 
 def _parse_ver(text):
-    s = (text or "").strip()
+    if not isinstance(text, str):
+        return None
+    s = text.strip()
     if s[:1] in ("v", "V"):
         s = s[1:]
     parts = s.split(".")
-    if not parts or any(not p.isdigit() for p in parts):
+    if not parts or any(not p.isdigit() or len(p) > 9 for p in parts):
         return None
-    return tuple(int(p) for p in parts)
+    try:
+        return tuple(int(p) for p in parts)
+    except ValueError:
+        return None
 
 
 def wait_for_version(port, expected, timeout=90):
@@ -159,7 +164,10 @@ def wait_for_version(port, expected, timeout=90):
                 f"http://127.0.0.1:{port}/api/update-status",
                 headers={"User-Agent": "ClipVault-Updater/health-check"})
             with urllib.request.urlopen(req, timeout=3) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
+                raw = resp.read(1024 * 1024 + 1)
+                if len(raw) > 1024 * 1024:
+                    raise ValueError("health response too large")
+                data = json.loads(raw.decode("utf-8"))
             if _parse_ver(data.get("current_version")) == want:
                 return True
         except Exception:
