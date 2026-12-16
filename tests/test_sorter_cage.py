@@ -244,6 +244,14 @@ class TestSpawnConstruction(unittest.TestCase):
             mock.patch.object(serve_index, "find_opencode_cli", return_value="fake-opencode"),
             mock.patch.object(serve_index, "resolve_sorter_model",
                               return_value=("opencode/some-model", "auto")),
+            # 2026-12-16 hotfix: start_sort_job/start_redescribe_job now also
+            # list the catalog (model fallback chain) and hand the job to a
+            # supervisor thread. These tests assert spawn construction, so
+            # both are stubbed to keep Popen capture and the test process
+            # clean.
+            mock.patch.object(serve_index, "list_available_models",
+                              return_value=["opencode/some-model"]),
+            mock.patch.object(serve_index, "_supervise_worker", lambda *a, **k: None),
         ]
         for p in patchers:
             p.start()

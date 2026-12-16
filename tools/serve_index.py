@@ -463,6 +463,205 @@ def estimate_progress(text, status):
         return 26, "Extracting frames"
     return 10, "Starting worker"
 
+
+# --- Sorter worker supervision (hotfix 2026-12-16) --------------------------
+# Zero-cost rule: when no model is pinned, automatic selection only ever
+# tries SORTER_MODEL_PREFERENCES entries (provider `opencode`, free,
+# vision-capable) that are present in the catalog -- NEVER the user's
+# OpenCode default model, which may be paid (and may be text-only, like Big
+# Pickle). An explicit CLIPVAULT_SORTER_MODEL pin is the user's documented
+# choice and is honored first.
+# Free-pool reality: a listed model can still answer 429 "Free usage limit
+# reached", be unavailable, or reject image input. The worker is therefore
+# supervised: before any real progress, those errors move to the next
+# candidate; a long-silent worker is killed instead of hanging forever.
+FREE_LIMIT_RE = re.compile(
+    r"(freeusage ?limit|free usage limit|rate.?limit|too many requests|\b429\b)", re.I)
+MODEL_UNUSABLE_RE = re.compile(
+    r"(does not support image|image input|model is unavailable|invalid model|model not found)", re.I)
+WORKER_PROGRESS_RE = re.compile(r"(WORKDIR=|frames:|sheet ->|REDESCRIBE_READY|\bSORTED\b|\bREVIEW\b)")
+SORT_RATE_LIMIT_GRACE_SEC = 45
+SORT_NO_PROGRESS_SEC = 15 * 60
+SORT_WORKER_MAX_SEC = 60 * 60
+SORT_MAX_MODEL_ATTEMPTS = 4
+
+
+def sorter_explicit_default():
+    return (os.environ.get("CLIPVAULT_SORTER_MODEL") or "").strip().lower() in ("default", "none", "user")
+
+
+def sorter_model_chain(exe, primary):
+    """Model attempts for a sort/redescribe job, in order.
+
+    Zero-cost rule: with nothing pinned, only free preference-list models in
+    the user's catalog are tried -- never the OpenCode default. A pin is
+    tried first exactly as documented, then the free models as fallback.
+    Returns [] when no candidate exists (the job must then refuse to start).
+    """
+    try:
+        available = set(list_available_models(exe))
+    except Exception:
+        available = set()
+    out = []
+    if primary:
+        out.append(primary)
+    elif sorter_explicit_default():
+        out.append(None)
+    for m in SORTER_MODEL_PREFERENCES:
+        if m in out:
+            continue
+        if available and m not in available:
+            continue
+        out.append(m)
+        if not available:
+            break  # catalog unknown: one free attempt is enough
+    return out[:SORT_MAX_MODEL_ATTEMPTS]
+
+
+def _read_log_from(path, offset, max_bytes=262144):
+    try:
+        data = Path(path).read_bytes()
+    except Exception:
+        return ""
+    chunk = data[offset:]
+    if len(chunk) > max_bytes:
+        chunk = chunk[-max_bytes:]
+    return chunk.decode("utf-8", errors="replace")
+
+
+def _watch_worker(proc, log_path, base_offset, poll_sec=2.0):
+    """Wait on one worker attempt, scanning only log text written after
+    base_offset (earlier attempts must not trigger this one).
+
+    Returns 'progress' | 'unusable' | 'timeout' | 'exit'.
+    """
+    started = time.time()
+    last_size = base_offset
+    last_growth = started
+    unusable_since = None
+    while True:
+        rc = proc.poll()
+        try:
+            size = Path(log_path).stat().st_size
+        except OSError:
+            size = last_size
+        now = time.time()
+        if size != last_size:
+            last_size = size
+            last_growth = now
+        text = _read_log_from(log_path, base_offset)
+        if WORKER_PROGRESS_RE.search(text):
+            return "progress"
+        if FREE_LIMIT_RE.search(text) or MODEL_UNUSABLE_RE.search(text):
+            if unusable_since is None:
+                unusable_since = now
+            elif now - unusable_since >= SORT_RATE_LIMIT_GRACE_SEC:
+                return "unusable"
+        if rc is not None:
+            return "exit"
+        if now - last_growth > SORT_NO_PROGRESS_SEC or now - started > SORT_WORKER_MAX_SEC:
+            return "timeout"
+        time.sleep(poll_sec)
+
+
+def _kill_proc(proc):
+    try:
+        proc.kill()
+    except Exception:
+        pass
+    try:
+        proc.wait(timeout=10)
+    except Exception:
+        pass
+
+
+def _spawn_worker(exe, work_dir, logf, title, prompt, model):
+    cmd = [exe, "run"]
+    if model:
+        cmd += ["--model", model]
+    cmd += ["--auto", "--archived", "--title", title, prompt]
+    return subprocess.Popen(
+        cmd, cwd=str(work_dir), env=worker_child_env(),
+        stdin=subprocess.DEVNULL, stdout=logf, stderr=subprocess.STDOUT,
+        creationflags=NO_WINDOW_FLAGS)
+
+
+def _supervise_worker(jid, exe, work_dir, log_path, remaining, title, prompt):
+    """Switch to the next candidate when the running attempt is unusable,
+    and enforce the stall/overall timeouts. The first attempt is spawned
+    synchronously by the job starter; this thread owns everything after."""
+    job = JOBS.get(jid)
+    if job is None:
+        return
+    try:
+        while True:
+            proc = job.get("proc")
+            if proc is None:
+                return
+            outcome = _watch_worker(proc, log_path, job.get("attempt_offset", 0))
+            if outcome == "progress":
+                rc = proc.wait()
+                with LOCK:
+                    job["status"] = "done" if rc == 0 else "failed"
+                    job["exit_code"] = rc
+                return
+            if outcome == "exit":
+                rc = proc.wait()
+                text = _read_log_from(log_path, job.get("attempt_offset", 0))
+                unusable = bool(FREE_LIMIT_RE.search(text) or MODEL_UNUSABLE_RE.search(text))
+                if rc == 0 or not unusable or not remaining:
+                    with LOCK:
+                        job["status"] = "done" if rc == 0 else "failed"
+                        job["exit_code"] = rc
+                        if rc != 0 and unusable and not remaining:
+                            job["error"] = "every free sorter model hit a usage limit or was unavailable"
+                    return
+            elif outcome == "unusable":
+                _kill_proc(proc)
+                if not remaining:
+                    with LOCK:
+                        job["status"] = "failed"
+                        job["exit_code"] = -1
+                        job["error"] = "every free sorter model hit a usage limit or was unavailable"
+                    return
+            elif outcome == "timeout":
+                _kill_proc(proc)
+                with LOCK:
+                    job["status"] = "failed"
+                    job["exit_code"] = -1
+                    job["error"] = "the sorter worker made no progress and was stopped"
+                return
+            model = remaining.pop(0)
+            try:
+                offset = Path(log_path).stat().st_size
+            except OSError:
+                offset = 0
+            logf = open(log_path, "ab")
+            logf.write(f"worker attempt: switching to {model or 'your OpenCode default'}\n".encode("utf-8"))
+            logf.flush()
+            try:
+                proc = _spawn_worker(exe, work_dir, logf, title, prompt, model)
+            except OSError as e:
+                logf.write(f"worker could not be started: {e}\n".encode("utf-8"))
+                with LOCK:
+                    job["status"] = "failed"
+                    job["exit_code"] = -1
+                    job["error"] = f"worker could not be started: {e}"
+                return
+            finally:
+                logf.close()
+            with LOCK:
+                job["proc"] = proc
+                job["model"] = model
+                job["attempt_offset"] = offset
+    finally:
+        with LOCK:
+            job["supervisor_alive"] = False
+            if job.get("status") == "running":
+                job["status"] = "failed"
+                if job.get("exit_code") is None:
+                    job["exit_code"] = -1
+
 def start_sort_job():
     st = inbox_status()
     if not st["ready"] and not st["writing"]:
@@ -487,6 +686,12 @@ def start_sort_job():
         sorter_model, sorter_source = resolve_sorter_model(exe)
         logf = open(log_path, "ab")
         logf.write(f"sorter model: {sorter_model or 'your OpenCode default'} ({sorter_source})\n".encode("utf-8"))
+        models = sorter_model_chain(exe, sorter_model)
+        if not models:
+            logf.write(b"no free OpenCode vision model available - not starting (sorting never uses paid models)\n")
+            logf.close()
+            return {"ok": False, "started": False,
+                    "message": "No free OpenCode vision model is available right now - sorting never uses paid models. Open OpenCode and pick a free vision model, or set CLIPVAULT_SORTER_MODEL to a model you have configured."}
         # Permission cage: spawn from a dedicated per-job dir holding the
         # generated cage config, verified via `debug config` first. If the
         # cage cannot be written or verified the job aborts here - the
@@ -501,21 +706,23 @@ def start_sort_job():
                     "message": f"Sorter permission cage check failed - the worker was not started. {cage_why}"}
         logf.write(f"cage verified: {job_dir / 'opencode.json'}\n".encode("utf-8"))
         logf.flush()
-        cmd = [exe, "run"]
-        if sorter_model:
-            cmd += ["--model", sorter_model]
-        cmd += ["--auto", "--archived", "--title", "Clip Sorter Worker", SORT_PROMPT]
-        proc = subprocess.Popen(
-            cmd, cwd=str(job_dir), env=worker_child_env(),
-            stdin=subprocess.DEVNULL, stdout=logf, stderr=subprocess.STDOUT,
-            creationflags=NO_WINDOW_FLAGS)
+        try:
+            attempt_offset = log_path.stat().st_size
+        except OSError:
+            attempt_offset = 0
+        proc = _spawn_worker(exe, job_dir, logf, "Clip Sorter Worker", SORT_PROMPT, models[0])
         logf.close()
-        JOBS[jid] = {"id": jid, "proc": proc, "log_path": str(log_path), "model": sorter_model, "model_source": sorter_source,
-                     "worker_dir": str(job_dir),
+        JOBS[jid] = {"id": jid, "proc": proc, "log_path": str(log_path), "model": models[0],
+                     "model_source": sorter_source, "worker_dir": str(job_dir),
+                     "attempt_offset": attempt_offset, "supervisor_alive": True,
                      "started_at": datetime.now().isoformat(timespec="seconds"),
                      "status": "running", "exit_code": None}
+        threading.Thread(target=_supervise_worker,
+                         args=(jid, exe, job_dir, log_path, models[1:],
+                               "Clip Sorter Worker", SORT_PROMPT),
+                         daemon=True).start()
         return {"ok": True, "started": True, "job_id": jid,
-                "message": f"Sorting {len(st['ready'])} clip(s) with {sorter_model or 'your OpenCode default'} — the worker is looking at their frames…"}
+                "message": f"Sorting {len(st['ready'])} clip(s) with {models[0] or 'your OpenCode default'} - switches automatically if it is rate-limited..."}
 
 def redescribe_eligible_count():
     try:
@@ -546,6 +753,12 @@ def start_redescribe_job():
         sorter_model, sorter_source = resolve_sorter_model(exe)
         logf = open(log_path, "ab")
         logf.write(f"redescribe model: {sorter_model or 'your OpenCode default'} ({sorter_source})\n".encode("utf-8"))
+        models = sorter_model_chain(exe, sorter_model)
+        if not models:
+            logf.write(b"no free OpenCode vision model available - not starting (redescribe never uses paid models)\n")
+            logf.close()
+            return {"ok": False, "started": False,
+                    "message": "No free OpenCode vision model is available right now - redescribe never uses paid models. Open OpenCode and pick a free vision model, or set CLIPVAULT_SORTER_MODEL to a model you have configured."}
         workdir = REDESCRIBE_WORKER_PARENT / jid
         workdir.mkdir(parents=True, exist_ok=True)
         # Same cage as the sorter, with the redescribe workdir as both the
@@ -562,34 +775,46 @@ def start_redescribe_job():
         logf.flush()
         prompt = REDESCRIBE_PROMPT_TEMPLATE.format(library=LIBRARY, workdir=workdir,
                                                    worker_md=TOOLS / "WORKER.md")
-        cmd = [exe, "run"]
-        if sorter_model:
-            cmd += ["--model", sorter_model]
-        cmd += ["--auto", "--archived", "--title", "Clip Redescribe Worker", prompt]
-        proc = subprocess.Popen(
-            cmd, cwd=str(workdir), env=worker_child_env(),
-            stdin=subprocess.DEVNULL, stdout=logf, stderr=subprocess.STDOUT,
-            creationflags=NO_WINDOW_FLAGS)
+        try:
+            attempt_offset = log_path.stat().st_size
+        except OSError:
+            attempt_offset = 0
+        proc = _spawn_worker(exe, workdir, logf, "Clip Redescribe Worker", prompt, models[0])
         logf.close()
-        JOBS[jid] = {"id": jid, "proc": proc, "log_path": str(log_path), "model": sorter_model, "model_source": sorter_source,
-                     "worker_dir": str(workdir),
+        JOBS[jid] = {"id": jid, "proc": proc, "log_path": str(log_path), "model": models[0],
+                     "model_source": sorter_source, "worker_dir": str(workdir),
+                     "attempt_offset": attempt_offset, "supervisor_alive": True,
                      "started_at": datetime.now().isoformat(timespec="seconds"),
                      "status": "running", "exit_code": None}
+        threading.Thread(target=_supervise_worker,
+                         args=(jid, exe, workdir, log_path, models[1:],
+                               "Clip Redescribe Worker", prompt),
+                         daemon=True).start()
         return {"ok": True, "started": True, "job_id": jid,
-                "message": f"Redescribing {count} clip(s) with {sorter_model or 'your OpenCode default'} — descriptions update in place, files don't move…"}
+                "message": f"Redescribing {count} clip(s) with {models[0] or 'your OpenCode default'} - descriptions update in place, files don't move..."}
 
 
 def sort_status(jid):
     with LOCK:
         job = JOBS.get(jid or "")
-    if job is None:
-        return {"ok": False, "error": f"unknown job {jid!r}"}
-    rc = job["proc"].poll()
-    if rc is None:
-        job["status"] = "running"
+        if job is None:
+            return {"ok": False, "error": f"unknown job {jid!r}"}
+        proc = job.get("proc")
+        supervised = bool(job.get("supervisor_alive"))
+        model = job.get("model")
+    if supervised:
+        # The supervisor may be mid-switch between attempts: the job is
+        # still running even if the last spawned process already exited.
+        with LOCK:
+            job["status"] = "running"
     else:
-        job["status"] = "done" if rc == 0 else "failed"
-        job["exit_code"] = rc
+        rc = proc.poll() if proc is not None else job.get("exit_code")
+        with LOCK:
+            if rc is None:
+                job["status"] = "running"
+            else:
+                job["status"] = "done" if rc == 0 else "failed"
+                job["exit_code"] = rc
     tail = ""
     markers_text = ""
     try:
@@ -601,6 +826,7 @@ def sort_status(jid):
     progress, phase = estimate_progress(markers_text, job["status"])
     return {"ok": True, "job_id": jid, "status": job["status"], "exit_code": job["exit_code"],
             "started_at": job["started_at"], "progress": progress, "phase": phase, "log_tail": tail,
+            "model": model,
             "permission_denials": count_permission_denials(markers_text),
             "worker_dir": job.get("worker_dir")}
 
