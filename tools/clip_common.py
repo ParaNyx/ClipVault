@@ -20,7 +20,7 @@ LIBRARY = Path(os.environ.get("CLIPVAULT_LIBRARY") or (_sibling if _sibling.is_d
 ROOT = LIBRARY  # media library root (legacy alias used for clip paths)
 TOOLS = PROJECT/"tools"
 
-VERSION = "1.4.4"
+VERSION = "1.4.5"
 
 # In-process library lock (1.4.4): serializes load->mutate->write sections
 # of library.json between threads of ONE server process (trim registration,
@@ -32,22 +32,40 @@ VERSION = "1.4.4"
 LIBRARY_LOCK = threading.RLock()
 
 
-def _winget_package_version(package_name):
-    """Parsed version tuple from a Gyan.FFmpeg WinGet package dir name.
+_GYAN_PKG_RE = re.compile(r"^gyan\.ffmpeg[_\-](\d+(?:\.\d+)+)(?:[_\-.]|$)", re.IGNORECASE)
+# A Packages-tier candidate is only plausible when the exact exe is a
+# regular file of at least this size; touched/planted stub files lose.
+WINGET_PACKAGE_MIN_EXE_BYTES = 1 * 1024 * 1024
 
-    `Gyan.FFmpeg_7.1.1_x64...` -> (7, 1, 1). Anything else (including
+
+def _winget_package_version(package_name):
+    """Parsed version tuple from a STRICT Gyan.FFmpeg WinGet package name.
+
+    `Gyan.FFmpeg_7.1.1_x64...` -> (7, 1, 1). Only names of the form
+    `Gyan.FFmpeg_<semver>...` parse; anything else (including the real
+    Source-layout `Gyan.FFmpeg_Microsoft.Winget.Source_...` dir, and
     look-alike planted names such as `ZZZ.Attacker_9.9`) is unparseable
-    and sorts last within the WinGet Packages tier.
+    and belongs to the remaining-Packages tier (see find_tool).
     """
-    if not isinstance(package_name, str) or not package_name.lower().startswith("gyan.ffmpeg"):
+    if not isinstance(package_name, str):
         return None
-    m = re.search(r"(\d+(?:\.\d+)+)", package_name)
+    m = _GYAN_PKG_RE.match(package_name)
     if not m:
         return None
+    parts = m.group(1).split(".")
+    if any(len(p) > 9 for p in parts):
+        return None
     try:
-        return tuple(int(p) for p in m.group(1).split("."))
+        return tuple(int(p) for p in parts)
     except ValueError:
         return None
+
+
+def _is_plausible_package_exe(cand):
+    try:
+        return cand.is_file() and cand.stat().st_size >= WINGET_PACKAGE_MIN_EXE_BYTES
+    except OSError:
+        return False
 
 
 def find_tool(name, project=None, localappdata=None, home=None):
@@ -56,12 +74,16 @@ def find_tool(name, project=None, localappdata=None, home=None):
     A server launched from the desktop shortcut inherits the environment
     block of whatever launched it (e.g. a long-running Explorer), which
     can predate the PATH entry winget added for Gyan.FFmpeg - so PATH must
-    not be the only place we look. Search order (1.4.4 hardened): PATH,
-    WinGet Links, WinGet Packages sorted by parsed Gyan version descending
-    (unparseable package names last), known install dirs, bundled project
-    folders, then CapCut (incl. recursive) and JianyingPro installs. The
-    exact `<name>.exe` file must exist at a filesystem candidate.
-    `project`/`localappdata`/`home` are overridable for tests.
+    not be the only place we look. Search order (1.4.5 tiers): PATH,
+    WinGet Links, WinGet Packages with STRICT `Gyan.FFmpeg_<semver>`
+    names sorted by parsed version descending, known install dirs
+    (Program Files, C:\\ffmpeg\\bin, scoop, chocolatey), the remaining/
+    unparseable Packages dirs, bundled project folders, then CapCut
+    (incl. recursive) and JianyingPro installs. Packages-tier
+    candidates additionally need the exact exe to be a regular file of
+    plausible size (>= 1 MB), so tiny planted stubs lose to every later
+    tier. The exact `<name>.exe` file must exist at a filesystem
+    candidate. `project`/`localappdata`/`home` are overridable for tests.
     Raises RuntimeError with an actionable message when nothing is found.
     """
     exe = f"{name}.exe" if os.name == "nt" and not name.lower().endswith(".exe") else name
@@ -79,9 +101,15 @@ def find_tool(name, project=None, localappdata=None, home=None):
     # package folder a writer to the Packages dir might plant.
     dirs.append(lad / "Microsoft/WinGet/Links" / exe)
     # WinGet packages (Gyan.FFmpeg installs under Packages\...\bin and only
-    # reliably reach PATH entries of *new* process lineages). Order by
-    # parsed Gyan version descending -- never reverse-lexicographic path
-    # order, which let a planted `ZZZ...` folder win over the real install.
+    # reliably reach PATH entries of *new* process lineages). STRICT tier:
+    # only `Gyan.FFmpeg_<semver>` package names, sorted by parsed version
+    # descending -- never reverse-lexicographic path order, which let a
+    # planted `ZZZ...` folder win over the real install. Every Packages
+    # candidate needs a plausible exe size (>= 1 MB); the strict tier is
+    # followed by the known dirs, and the remaining/unparseable Packages
+    # dirs only after them (but still before bundled folders), so a
+    # planted-only or tiny stub package can no longer beat system or
+    # bundled installs.
     packages_root = lad / "Microsoft/WinGet/Packages"
     pkg_cands = []
     for pat in (str(packages_root / "*" / "*" / "bin" / exe),
@@ -89,21 +117,35 @@ def find_tool(name, project=None, localappdata=None, home=None):
                 str(packages_root / "*" / exe)):
         pkg_cands.extend(Path(p) for p in glob.glob(pat))
 
-    def _pkg_sort_key(cand):
+    def _pkg_name(cand):
         try:
-            pkg_name = cand.relative_to(packages_root).parts[0]
+            return cand.relative_to(packages_root).parts[0]
         except (ValueError, IndexError):
-            pkg_name = cand.parent.name
-        ver = _winget_package_version(pkg_name)
-        # Parseable Gyan versions first (descending); unparseable last.
-        return (1, ver or (), str(cand)) if ver else (0, (), str(cand))
+            return cand.parent.name
 
+    strict_pkgs = []    # (version tuple, path str, cand)
+    remaining_pkgs = []
     seen_pkg = set()
-    for cand in sorted(pkg_cands, key=_pkg_sort_key, reverse=True):
+    for cand in pkg_cands:
         k = str(cand).lower()
-        if k not in seen_pkg:
-            seen_pkg.add(k)
-            dirs.append(cand)
+        if k in seen_pkg:
+            continue
+        seen_pkg.add(k)
+        if not _is_plausible_package_exe(cand):
+            continue
+        ver = _winget_package_version(_pkg_name(cand))
+        if ver:
+            strict_pkgs.append((ver, str(cand), cand))
+        else:
+            remaining_pkgs.append(cand)
+
+    def _ver_pad(ver):
+        return tuple(ver) + (0,) * max(0, 4 - len(ver))
+
+    for _ver, _path, cand in sorted(strict_pkgs,
+                                    key=lambda t: (_ver_pad(t[0]), t[1]),
+                                    reverse=True):
+        dirs.append(cand)
     # Other known install locations (system-side, before bundled folders).
     for pf in program_files:
         dirs.append(pf / "ffmpeg/bin" / exe)
@@ -112,6 +154,11 @@ def find_tool(name, project=None, localappdata=None, home=None):
     dirs.append(home_p / "scoop/apps/ffmpeg/current/bin" / exe)
     dirs.append(home_p / "scoop/shims" / exe)
     dirs.append(Path(r"C:\ProgramData\chocolatey\bin") / exe)
+    # Remaining/unparseable Packages dirs (incl. the real Source-layout
+    # `Gyan.FFmpeg_Microsoft.Winget.Source_...` package): after the known
+    # dirs, before bundled folders. Size floor already applied above.
+    for cand in sorted(remaining_pkgs, key=lambda c: str(c), reverse=True):
+        dirs.append(cand)
     # Bundled with the project (portable installs that ship their own
     # tools) -- only when no system-side install was found above. Bare
     # `tools/<exe>` / `_tools/<exe>` spots are deliberately not searched.
@@ -493,16 +540,57 @@ def sanitize_text(s):
     s = re.sub(r"-\s+-\s+", "- ", s)
     return s
 
+LAST_SORT_WINDOW_SEC = 24 * 3600
+LAST_SORT_FUTURE_SKEW_SEC = 300
+LAST_SORT_MAX_IDS = 200
+_LAST_SORT_LOCK = threading.Lock()
+
+
+def _valid_last_sort_ids(raw):
+    if not isinstance(raw, list):
+        return []
+    return [i for i in raw
+            if (isinstance(i, int) and not isinstance(i, bool)) or isinstance(i, str)]
+
+
 def write_last_sort(ids, label):
     """Record which clips were just sorted/restored so the index can badge them NEW.
 
-    Written via atomic_write_json (unique per-call temp + replace) so a
-    crash mid-write can never leave a truncated last-sort.json behind.
+    Successive writes within the live window UNION their ids (existing
+    valid ids first, then the new ones, de-duped by str(id), capped to
+    the latest LAST_SORT_MAX_IDS) instead of overwriting -- so a trim
+    right after a sort no longer strips that sort's NEW badges. An
+    existing stamp that is expired (>24h) or future-dated beyond the
+    300s skew allowance is NOT merged (it is replaced). The timestamp
+    always updates to now. Written via atomic_write_json (unique
+    per-call temp + replace) so a crash mid-write can never leave a
+    truncated last-sort.json behind; the read-modify-write is serialized
+    in-process by _LAST_SORT_LOCK.
     """
     from datetime import datetime
-    if not ids:
+    new_ids = _valid_last_sort_ids(list(ids) if ids else [])
+    if not new_ids:
         return
-    data = {"ts": datetime.now().isoformat(timespec="seconds"), "ids": list(ids), "label": label}
     out = TOOLS/"last-sort.json"
-    out.parent.mkdir(parents=True, exist_ok=True)
-    atomic_write_json(out, data)
+    with _LAST_SORT_LOCK:
+        existing_ids = []
+        try:
+            prev = json.loads(out.read_text(encoding="utf-8"))
+            if isinstance(prev, dict):
+                ts = datetime.fromisoformat(prev["ts"])
+                age = (datetime.now() - ts).total_seconds()
+                if age <= LAST_SORT_WINDOW_SEC and age >= -LAST_SORT_FUTURE_SKEW_SEC:
+                    existing_ids = _valid_last_sort_ids(prev.get("ids"))
+        except Exception:
+            existing_ids = []
+        merged, seen = [], set()
+        for i in existing_ids + new_ids:
+            k = str(i)
+            if k not in seen:
+                seen.add(k)
+                merged.append(i)
+        merged = merged[-LAST_SORT_MAX_IDS:]
+        data = {"ts": datetime.now().isoformat(timespec="seconds"),
+                "ids": merged, "label": label}
+        out.parent.mkdir(parents=True, exist_ok=True)
+        atomic_write_json(out, data)
