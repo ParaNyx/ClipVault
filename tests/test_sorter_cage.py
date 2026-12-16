@@ -92,6 +92,27 @@ class TestCageTemplate(unittest.TestCase):
         for banned in ("ffmpeg", "ffprobe", "build_index"):
             self.assertFalse(any(banned in r for r in allows), banned)
 
+    def test_no_version_probe_and_python_c_still_denied(self):
+        # Lockdown rework: WORKER.md forbids environment probing, so the
+        # cage must NOT allow `python --version` (subq v1.4.7 flaw e), and
+        # inline python stays explicitly denied last.
+        perms = _perms(build_cage_config(REPO, LIB, JOB, worker_parent=PARENT))
+        self.assertFalse(any(p["action"] == "shell" and "--version" in p["resource"]
+                             for p in perms))
+        self.assertEqual(perms[-1], {"action": "shell", "resource": "python -c *", "effect": "deny"})
+        self.assertEqual(perms[-2], {"action": "shell", "resource": "python.exe -c *", "effect": "deny"})
+
+    def test_bare_reads_are_exact_json_names_only(self):
+        # Lockdown rework: absolute parent-wildcard reads already cover
+        # frame files; bare wildcards (c*.jpg etc.) are NOT allowed.
+        perms = _perms(build_cage_config(REPO, LIB, JOB, worker_parent=PARENT))
+        reads = {p["resource"] for p in perms if p["action"] == "read" and p["effect"] == "allow"}
+        for res in ("manifest.json", "meta.json", "prepare-skipped.json",
+                    "decisions.json", "redescribe-decisions.json"):
+            self.assertIn(res, reads)
+        for banned in ("c*.jpg", "a*.jpg", "sheet_*.jpg", "*.jpg"):
+            self.assertNotIn(banned, reads)
+
     def test_explicit_tool_denies_and_env_denies_after_read_allows(self):
         perms = _perms(build_cage_config(REPO, LIB, JOB))
         for tool in ("webfetch", "websearch", "subagent", "skill", "question",
@@ -244,6 +265,13 @@ class TestSpawnConstruction(unittest.TestCase):
             mock.patch.object(serve_index, "find_opencode_cli", return_value="fake-opencode"),
             mock.patch.object(serve_index, "resolve_sorter_model",
                               return_value=("opencode/some-model", "auto")),
+            # Lockdown rework: start_*_job lists the catalog for the free
+            # model chain and hands the job to a supervisor thread. Stub
+            # both so Popen capture stays the worker spawn and no thread
+            # leaks into the test process.
+            mock.patch.object(serve_index, "list_available_models",
+                              return_value=["opencode/some-model"]),
+            mock.patch.object(serve_index, "_supervise_worker", lambda *a, **k: None),
         ]
         for p in patchers:
             p.start()
@@ -280,6 +308,20 @@ class TestSpawnConstruction(unittest.TestCase):
         # sorter cage covers the extract_frames timestamp subdirs via the parent
         self.assertTrue(any(p["resource"].endswith("/*/decisions.json") for p in perms))
         self.assertTrue(any(p["resource"].startswith(f"{self.lib.as_posix()}") for p in perms))
+        # Lockdown rework: exact-name bare JSON reads only - no frame
+        # wildcards, no version probe, python -c still denied.
+        reads = {p["resource"] for p in perms if p["action"] == "read" and p["effect"] == "allow"}
+        for res in ("manifest.json", "meta.json", "prepare-skipped.json",
+                    "decisions.json", "redescribe-decisions.json"):
+            self.assertIn(res, reads)
+        for banned in ("c*.jpg", "a*.jpg", "sheet_*.jpg"):
+            self.assertNotIn(banned, reads)
+        shells_allow = {p["resource"] for p in perms if p["action"] == "shell" and p["effect"] == "allow"}
+        self.assertNotIn("python --version", shells_allow)
+        self.assertNotIn("python.exe --version", shells_allow)
+        shells_deny = {p["resource"] for p in perms if p["action"] == "shell" and p["effect"] == "deny"}
+        self.assertIn("python -c *", shells_deny)
+        self.assertIn("python.exe -c *", shells_deny)
 
     def test_sort_preflight_failure_aborts_without_spawn(self):
         store = {}

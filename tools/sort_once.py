@@ -10,11 +10,12 @@ it loads via `opencode debug config` preflight, and only then spawns the
 written or verified this aborts plainly and NEVER spawns uncaged (there is
 deliberately no env-var-only delivery fallback -- it proved unreliable).
 
-Model selection mirrors Sort-New-Clips.cmd / serve_index: an explicit
-CLIPVAULT_SORTER_MODEL (or --model) wins, "default"/"none"/"user" means the
-user's OpenCode default, otherwise the pinned free sorter model is tried
-first and a failure retries once with the default model (still caged, same
-worker dir). Shares no code path with --auto outside the cage.
+Model selection mirrors serve_index: an explicit CLIPVAULT_SORTER_MODEL
+(or --model) wins, "default"/"none"/"user" means the user's OpenCode
+default (explicit user choice), otherwise the pinned free sorter model is
+tried and a failure retries once with the free DEFAULT_MODEL - never with
+the user's OpenCode default, which may be paid (still caged, same worker
+dir). Shares no code path with --auto outside the cage.
 """
 import argparse, glob, os, shutil, subprocess, sys
 from datetime import datetime
@@ -76,7 +77,7 @@ def run_sort_once(opencode_exe=None, model=None, worker_parent=None, library=Non
     """Run one caged sort. Returns (exit_code, message).
 
     exit_code 0 = worker ran (and any pinned-model fallback succeeded);
-    1 = pinned model failed and the default-model retry also failed;
+    1 = pinned model failed and the free DEFAULT_MODEL retry also failed;
     2 = cage/preflight failed (worker never spawned) or CLI not found.
     """
     lib_p = Path(library) if library else LIBRARY
@@ -100,11 +101,17 @@ def run_sort_once(opencode_exe=None, model=None, worker_parent=None, library=Non
         f"{repo_p / 'tools' / 'WORKER.md'} exactly. Report a short summary when done.")
     chosen = model if model is not None else (os.environ.get("CLIPVAULT_SORTER_MODEL") or "").strip()
     if chosen.lower() in ("default", "none", "user"):
+        # Explicit user choice: their OpenCode default (it may be paid -
+        # that is their documented decision, README "Change the model
+        # yourself").
         models_to_try = [None]
-    elif chosen:
-        models_to_try = [chosen, None]
     else:
-        models_to_try = [DEFAULT_MODEL, None]
+        # Zero-cost rule: never retry with the OpenCode default, which may
+        # be a paid model. The pin is the user's choice; DEFAULT_MODEL is
+        # free. (DEFAULT_MODEL must stay in SORTER_MODEL_PREFERENCES.)
+        models_to_try = [chosen] if chosen else [DEFAULT_MODEL]
+        if DEFAULT_MODEL not in models_to_try:
+            models_to_try.append(DEFAULT_MODEL)
     last_rc = 1
     for attempt_model in models_to_try:
         cmd = build_run_cmd(exe, attempt_model, worker_prompt)
@@ -125,7 +132,7 @@ def run_sort_once(opencode_exe=None, model=None, worker_parent=None, library=Non
             return 0, f"sort worker finished (worker dir {job_dir})"
         if attempt_model is not None and len(models_to_try) > 1:
             print(f"Pinned sorter model {attempt_model} failed (exit {last_rc}) - "
-                  "retrying with your OpenCode default model...", file=sys.stderr)
+                  "retrying with the free default sorter model...", file=sys.stderr)
     return 1, f"sort worker failed (exit {last_rc}, worker dir {job_dir})"
 
 

@@ -117,7 +117,12 @@ def session_token_ok(headers, token=None):
     except AttributeError:
         return False
     expected = SESSION_TOKEN if token is None else token
-    return bool(expected and supplied and secrets.compare_digest(str(supplied), str(expected)))
+    # L2: compare encoded bytes - compare_digest on str raises TypeError
+    # for non-ASCII input (e.g. a latin-1 token header), dropping the
+    # connection with no response.
+    def _enc(v):
+        return v if isinstance(v, bytes) else str(v).encode("utf-8")
+    return bool(expected and supplied and secrets.compare_digest(_enc(supplied), _enc(expected)))
 
 SORTER_MODEL_PREFERENCES = (
     # Ordered by sorter benchmark results on a fixed sandbox inbox
@@ -158,6 +163,273 @@ def pick_sorter_model(env_value, available):
         if cand in avail:
             return (cand, "auto")
     return (None, "default")
+
+
+# --- Sorter worker supervision (lockdown rework) ------------------------------
+# Zero-cost rule: when nothing is pinned, automatic selection only ever tries
+# free SORTER_MODEL_PREFERENCES entries present in the catalog - NEVER the
+# user's OpenCode default (it may be paid, and may be text-only like Big
+# Pickle). An explicit CLIPVAULT_SORTER_MODEL pin is honored first; the
+# sentinels default/none/user mean the explicit user default. Refuse to
+# start rather than fall back to a paid model.
+#
+# Switching models mid-job is allowed ONLY before any progress marker: once
+# the worker has committed work (WORKDIR=/frames:/SORTED/REVIEW markers in
+# its attempt window), a respawn in the same workdir could duplicate moves
+# or records, so failures after progress fail closed with a plain error.
+# The 45s grace avoids killing a worker that merely mentioned a limit in
+# passing. A silent worker (no log growth for 15 min) or one running past
+# 60 min overall is stopped instead of hanging forever.
+FREE_LIMIT_RE = re.compile(
+    r"(freeusagelimit|free usage limit|rate[ .-]?limit|too many requests|"
+    r"(?:http|status|error)[ :#-]*429\b|429 too many)", re.I)
+MODEL_UNUSABLE_RE = re.compile(
+    r"(does not support image|image input is not supported|"
+    r"model is unavailable|model unavailable|invalid model|model not found)", re.I)
+WORKER_PROGRESS_RE = re.compile(
+    r"(WORKDIR=|frames:|redescribe.*prepare|REDESCRIBE_READY|"
+    r"\bSORTED\b|\bREVIEW\b)")
+SORT_RATE_LIMIT_GRACE_SEC = 45
+SORT_NO_PROGRESS_SEC = 15 * 60
+SORT_WORKER_MAX_SEC = 60 * 60
+SORT_MAX_MODEL_ATTEMPTS = 4
+
+
+def sorter_explicit_default():
+    """True when CLIPVAULT_SORTER_MODEL explicitly chooses the user default."""
+    return (os.environ.get("CLIPVAULT_SORTER_MODEL") or "").strip().lower() in (
+        "default", "none", "user")
+
+
+def sorter_model_chain(exe, primary):
+    """Model attempts for a sort/redescribe job, in order.
+
+    A pin (primary) is tried first, then free preference models present in
+    the catalog. With an explicit user default, None (no --model pin) is
+    tried first, then free models. Otherwise ONLY free preference models;
+    empty when none is available (callers must refuse to start).
+    """
+    try:
+        available = set(list_available_models(exe))
+    except Exception:
+        available = set()
+    out = []
+    if primary:
+        out.append(primary)
+    elif sorter_explicit_default():
+        out.append(None)
+    for m in SORTER_MODEL_PREFERENCES:
+        if m in out:
+            continue
+        if available and m not in available:
+            continue
+        out.append(m)
+        if not available:
+            break  # catalog unknown: one free attempt is enough
+    return out[:SORT_MAX_MODEL_ATTEMPTS]
+
+
+def _read_log_from(path, offset, max_bytes=262144):
+    """Read ONLY new bytes from offset (capped), tail-bounded.
+
+    Returns (text, new_offset). A truncated/shrunk log resets to a tail
+    window so stale offsets never stall the watch.
+    """
+    p = Path(path)
+    try:
+        size = p.stat().st_size
+    except OSError:
+        return "", offset
+    if size < offset:
+        offset = max(0, size - max_bytes)
+    if size == offset:
+        return "", offset
+    try:
+        with open(p, "rb") as fh:
+            fh.seek(offset)
+            chunk = fh.read(min(max_bytes, size - offset))
+    except OSError:
+        return "", offset
+    return chunk.decode("utf-8", errors="replace"), offset + len(chunk)
+
+
+def _log_size(path):
+    try:
+        return Path(path).stat().st_size
+    except OSError:
+        return 0
+
+
+def _kill_proc(proc):
+    """Kill the worker process TREE. On Windows proc.kill() only ends the
+    opencode.exe parent and orphans its child tree, so use taskkill /T
+    first; fall back to proc.kill()/wait. Guarded against fake/missing pids.
+    """
+    if proc is None:
+        return
+    pid = getattr(proc, "pid", None)
+    killed = False
+    if os.name == "nt" and isinstance(pid, int) and pid > 0:
+        try:
+            r = subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"],
+                               creationflags=NO_WINDOW_FLAGS,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                               timeout=30)
+            killed = (r.returncode == 0)
+        except Exception:
+            killed = False
+    if not killed:
+        try:
+            proc.kill()
+        except Exception:
+            pass
+    try:
+        proc.wait(timeout=10)
+    except Exception:
+        pass
+
+
+def _watch_worker(proc, log_path, base_offset, poll_sec=2.0):
+    """Watch one attempt. Returns 'progress' | 'exit' | 'unusable' | 'timeout'.
+
+    Only bytes written after base_offset count, so stale errors from prior
+    attempts never trigger this attempt. 'progress' means a progress marker
+    appeared in this attempt's window (work committed - never respawn).
+    """
+    started = time.time()
+    offset = base_offset
+    last_growth = started
+    last_size = base_offset
+    unusable_since = None
+    while True:
+        rc = proc.poll()
+        size = _log_size(log_path)
+        now = time.time()
+        if size != last_size:
+            last_size = size
+            last_growth = now
+        text, offset = _read_log_from(log_path, offset)
+        if text and WORKER_PROGRESS_RE.search(text):
+            return "progress"
+        if text and (FREE_LIMIT_RE.search(text) or MODEL_UNUSABLE_RE.search(text)):
+            if unusable_since is None:
+                unusable_since = now
+        if unusable_since is not None and now - unusable_since >= SORT_RATE_LIMIT_GRACE_SEC:
+            # Re-check the attempt window: a later progress marker wins.
+            window, _ = _read_log_from(log_path, base_offset)
+            if WORKER_PROGRESS_RE.search(window):
+                return "progress"
+            return "unusable"
+        if rc is not None:
+            return "exit"
+        if now - last_growth > SORT_NO_PROGRESS_SEC or now - started > SORT_WORKER_MAX_SEC:
+            return "timeout"
+        time.sleep(poll_sec)
+
+
+def _spawn_worker(exe, work_dir, logf, title, prompt, model):
+    cmd = [exe, "run"]
+    if model:
+        cmd += ["--model", model]
+    cmd += ["--auto", "--archived", "--title", title, prompt]
+    return subprocess.Popen(
+        cmd, cwd=str(work_dir), env=worker_child_env(),
+        stdin=subprocess.DEVNULL, stdout=logf, stderr=subprocess.STDOUT,
+        creationflags=NO_WINDOW_FLAGS)
+
+
+def _fail_job(job, message, exit_code=-1):
+    with LOCK:
+        job["status"] = "failed"
+        job["exit_code"] = exit_code
+        job["error"] = message
+
+
+def _supervise_worker(jid, exe, work_dir, log_path, remaining, title, prompt):
+    """Own the job after the synchronous first spawn.
+
+    Switch models ONLY when the attempt ended unusable BEFORE any progress
+    marker. Once progress commits, never respawn - wait for the worker and
+    report its real exit code. Timeouts fail closed with a plain error.
+    """
+    job = JOBS.get(jid)
+    if job is None:
+        return
+    try:
+        while True:
+            proc = job.get("proc")
+            if proc is None:
+                return
+            outcome = _watch_worker(proc, log_path, job.get("attempt_offset", 0))
+            if outcome == "progress":
+                rc = proc.wait()
+                with LOCK:
+                    job["status"] = "done" if rc == 0 else "failed"
+                    job["exit_code"] = rc
+                return
+            if outcome == "timeout":
+                _kill_proc(proc)
+                _fail_job(job, "the worker made no progress and was stopped")
+                return
+            if outcome == "unusable":
+                _kill_proc(proc)
+                if not remaining:
+                    _fail_job(job, "every free sorter model hit a usage limit or was unavailable")
+                    return
+                model = remaining.pop(0)
+                offset = _log_size(log_path)
+                logf = open(log_path, "ab")
+                try:
+                    logf.write(f"worker attempt: switching to {model or 'your OpenCode default'}\n".encode("utf-8"))
+                    logf.flush()
+                    try:
+                        new_proc = _spawn_worker(exe, work_dir, logf, title, prompt, model)
+                    except OSError as e:
+                        _fail_job(job, f"worker could not be restarted: {e}")
+                        return
+                finally:
+                    logf.close()
+                with LOCK:
+                    job["proc"] = new_proc
+                    job["model"] = model
+                    job["attempt_offset"] = offset
+                continue
+            # outcome == "exit": worker ended without progress markers.
+            rc = proc.wait()
+            text, _ = _read_log_from(log_path, job.get("attempt_offset", 0))
+            unusable = bool(FREE_LIMIT_RE.search(text) or MODEL_UNUSABLE_RE.search(text))
+            if rc == 0 or not unusable or not remaining:
+                with LOCK:
+                    job["status"] = "done" if rc == 0 else "failed"
+                    job["exit_code"] = rc
+                    if rc != 0 and unusable and not remaining:
+                        job["error"] = "every free sorter model hit a usage limit or was unavailable"
+                return
+            model = remaining.pop(0)
+            offset = _log_size(log_path)
+            logf = open(log_path, "ab")
+            try:
+                logf.write(f"worker attempt: switching to {model or 'your OpenCode default'}\n".encode("utf-8"))
+                logf.flush()
+                try:
+                    new_proc = _spawn_worker(exe, work_dir, logf, title, prompt, model)
+                except OSError as e:
+                    _fail_job(job, f"worker could not be restarted: {e}")
+                    return
+            finally:
+                logf.close()
+            with LOCK:
+                job["proc"] = new_proc
+                job["model"] = model
+                job["attempt_offset"] = offset
+    finally:
+        with LOCK:
+            job["supervisor_alive"] = False
+            if job.get("status") == "running" and job.get("proc") is not None:
+                rc = job["proc"].poll()
+                if rc is not None:
+                    job["status"] = "done" if rc == 0 else "failed"
+                    job["exit_code"] = rc
 
 
 def list_available_models(exe):
@@ -281,7 +553,7 @@ def fetch_latest_release(force=False):
             headers={"User-Agent": f"ClipVault-Updater/{VERSION}",
                      "Accept": "application/vnd.github+json"})
         with urllib.request.urlopen(req, timeout=6) as resp:
-            data = json.loads(_read_bounded(resp).decode("utf-8"))
+            data = json.loads(_read_bounded(resp).decode("utf-8-sig"))
         if not isinstance(data, dict):
             raise ValueError("unexpected GitHub response (not a JSON object)")
         tag_raw = data.get("tag_name")
@@ -322,7 +594,7 @@ def fetch_latest_release(force=False):
                 headers={"User-Agent": f"ClipVault-Updater/{VERSION}",
                          "Accept": "application/vnd.github+json"})
             with urllib.request.urlopen(req, timeout=6) as resp:
-                releases = json.loads(_read_bounded(resp).decode("utf-8"))
+                releases = json.loads(_read_bounded(resp).decode("utf-8-sig"))
             if isinstance(releases, list):
                 groups = group_release_notes(releases, VERSION, result["latest_version"])
                 if groups:
@@ -375,7 +647,29 @@ def _download_file(url, dest, max_bytes=None, expected_size=None):
     return total
 
 
+def _active_job_error():
+    """L8: plain refusal while any sort/trim/share job is queued/running -
+    applying an update exits this process shortly after spawning the
+    updater, which would kill such a job mid-write."""
+    try:
+        registries = (("sort", JOBS), ("trim", TRIM_JOBS), ("share", SHARE_JOBS))
+    except NameError:
+        registries = ()
+    for kind, registry in registries:
+        try:
+            jobs = list(registry.values())
+        except Exception:
+            continue
+        for job in jobs:
+            if isinstance(job, dict) and job.get("status") in ("queued", "running"):
+                return f"cannot apply update while a {kind} job is running - wait for it to finish"
+    return None
+
+
 def start_update_apply(port=8765):
+    active = _active_job_error()
+    if active:
+        return {"ok": False, "error": active}
     if not UPDATE_LOCK.acquire(blocking=False):
         return {"ok": False, "error": "an update is already in progress"}
     try:
@@ -388,6 +682,9 @@ def _start_update_apply_locked(port=8765):
     """Phase 2: download + verify the latest release, then hand over to the
     detached updater (tools/apply_update.py) which swaps files and restarts
     this server. This process exits shortly after spawning the updater."""
+    active = _active_job_error()
+    if active:
+        return {"ok": False, "error": active}
     info = fetch_latest_release(force=False)
     if not info.get("ok"):
         return {"ok": False, "error": info.get("error") or "update check failed"}
@@ -449,8 +746,12 @@ def estimate_progress(text, status):
         return _re.search(pat, text) is not None
     if "index ->" in text:
         return 95, "Rebuilding index"
+    if "redescribe apply" in text:
+        return 85, "Applying descriptions"
     if has(r"c\d{3} (SORTED|REVIEW)"):
         return 88, "Applying decisions"
+    if "REDESCRIBE_READY" in text:
+        return 55, "Analyzing frames"
     if "decisions.json" in text:
         return 72, "Writing decisions"
     if has(r"Read.*c\d{3}_\d+\.jpg"):
@@ -461,6 +762,10 @@ def estimate_progress(text, status):
         return 35, "Extracting frames"
     if "frames:" in text:
         return 26, "Extracting frames"
+    if has(r"redescribe(\.py)? prepare") or "redescribe prepare" in text:
+        return 30, "Preparing frames"
+    if has(r"waiting for \d+ background job"):
+        return 25, "Extracting frames"
     return 10, "Starting worker"
 
 def start_sort_job():
@@ -487,6 +792,12 @@ def start_sort_job():
         sorter_model, sorter_source = resolve_sorter_model(exe)
         logf = open(log_path, "ab")
         logf.write(f"sorter model: {sorter_model or 'your OpenCode default'} ({sorter_source})\n".encode("utf-8"))
+        models = sorter_model_chain(exe, sorter_model)
+        if not models:
+            logf.write("no free OpenCode vision model available - not starting (sorting never uses paid models)\n".encode("utf-8"))
+            logf.close()
+            return {"ok": False, "started": False,
+                    "message": "No free OpenCode vision model is available right now - sorting never uses paid models. Open OpenCode and sign in (free account), or set CLIPVAULT_SORTER_MODEL to a model you have configured."}
         # Permission cage: spawn from a dedicated per-job dir holding the
         # generated cage config, verified via `debug config` first. If the
         # cage cannot be written or verified the job aborts here - the
@@ -501,25 +812,27 @@ def start_sort_job():
                     "message": f"Sorter permission cage check failed - the worker was not started. {cage_why}"}
         logf.write(f"cage verified: {job_dir / 'opencode.json'}\n".encode("utf-8"))
         logf.flush()
-        cmd = [exe, "run"]
-        if sorter_model:
-            cmd += ["--model", sorter_model]
-        cmd += ["--auto", "--archived", "--title", "Clip Sorter Worker", SORT_PROMPT]
-        proc = subprocess.Popen(
-            cmd, cwd=str(job_dir), env=worker_child_env(),
-            stdin=subprocess.DEVNULL, stdout=logf, stderr=subprocess.STDOUT,
-            creationflags=NO_WINDOW_FLAGS)
+        try:
+            attempt_offset = log_path.stat().st_size
+        except OSError:
+            attempt_offset = 0
+        proc = _spawn_worker(exe, job_dir, logf, "Clip Sorter Worker", SORT_PROMPT, models[0])
         logf.close()
-        JOBS[jid] = {"id": jid, "proc": proc, "log_path": str(log_path), "model": sorter_model, "model_source": sorter_source,
-                     "worker_dir": str(job_dir),
+        JOBS[jid] = {"id": jid, "proc": proc, "log_path": str(log_path), "model": models[0], "model_source": sorter_source,
+                     "worker_dir": str(job_dir), "attempt_offset": attempt_offset,
+                     "supervisor_alive": True,
                      "started_at": datetime.now().isoformat(timespec="seconds"),
                      "status": "running", "exit_code": None}
+        threading.Thread(target=_supervise_worker,
+                         args=(jid, exe, job_dir, log_path, models[1:],
+                               "Clip Sorter Worker", SORT_PROMPT),
+                         daemon=True).start()
         return {"ok": True, "started": True, "job_id": jid,
-                "message": f"Sorting {len(st['ready'])} clip(s) with {sorter_model or 'your OpenCode default'} — the worker is looking at their frames…"}
+                "message": f"Sorting {len(st['ready'])} clip(s) with {models[0] or 'your OpenCode default'} — the worker is looking at their frames…"}
 
 def redescribe_eligible_count():
     try:
-        lib = json.loads((PROJECT / "library.json").read_text(encoding="utf-8"))
+        lib = json.loads((PROJECT / "library.json").read_text(encoding="utf-8-sig"))
     except Exception:
         return 0
     return sum(1 for c in lib.get("clips", []) if c.get("status") in ("sorted", "review"))
@@ -546,6 +859,12 @@ def start_redescribe_job():
         sorter_model, sorter_source = resolve_sorter_model(exe)
         logf = open(log_path, "ab")
         logf.write(f"redescribe model: {sorter_model or 'your OpenCode default'} ({sorter_source})\n".encode("utf-8"))
+        models = sorter_model_chain(exe, sorter_model)
+        if not models:
+            logf.write("no free OpenCode vision model available - not starting (redescribe never uses paid models)\n".encode("utf-8"))
+            logf.close()
+            return {"ok": False, "started": False,
+                    "message": "No free OpenCode vision model is available right now - redescribe never uses paid models. Open OpenCode and sign in (free account), or set CLIPVAULT_SORTER_MODEL to a model you have configured."}
         workdir = REDESCRIBE_WORKER_PARENT / jid
         workdir.mkdir(parents=True, exist_ok=True)
         # Same cage as the sorter, with the redescribe workdir as both the
@@ -562,21 +881,23 @@ def start_redescribe_job():
         logf.flush()
         prompt = REDESCRIBE_PROMPT_TEMPLATE.format(library=LIBRARY, workdir=workdir,
                                                    worker_md=TOOLS / "WORKER.md")
-        cmd = [exe, "run"]
-        if sorter_model:
-            cmd += ["--model", sorter_model]
-        cmd += ["--auto", "--archived", "--title", "Clip Redescribe Worker", prompt]
-        proc = subprocess.Popen(
-            cmd, cwd=str(workdir), env=worker_child_env(),
-            stdin=subprocess.DEVNULL, stdout=logf, stderr=subprocess.STDOUT,
-            creationflags=NO_WINDOW_FLAGS)
+        try:
+            attempt_offset = log_path.stat().st_size
+        except OSError:
+            attempt_offset = 0
+        proc = _spawn_worker(exe, workdir, logf, "Clip Redescribe Worker", prompt, models[0])
         logf.close()
-        JOBS[jid] = {"id": jid, "proc": proc, "log_path": str(log_path), "model": sorter_model, "model_source": sorter_source,
-                     "worker_dir": str(workdir),
+        JOBS[jid] = {"id": jid, "proc": proc, "log_path": str(log_path), "model": models[0], "model_source": sorter_source,
+                     "worker_dir": str(workdir), "attempt_offset": attempt_offset,
+                     "supervisor_alive": True,
                      "started_at": datetime.now().isoformat(timespec="seconds"),
                      "status": "running", "exit_code": None}
+        threading.Thread(target=_supervise_worker,
+                         args=(jid, exe, workdir, log_path, models[1:],
+                               "Clip Redescribe Worker", prompt),
+                         daemon=True).start()
         return {"ok": True, "started": True, "job_id": jid,
-                "message": f"Redescribing {count} clip(s) with {sorter_model or 'your OpenCode default'} — descriptions update in place, files don't move…"}
+                "message": f"Redescribing {count} clip(s) with {models[0] or 'your OpenCode default'} — descriptions update in place, files don't move…"}
 
 
 def sort_status(jid):
@@ -584,12 +905,22 @@ def sort_status(jid):
         job = JOBS.get(jid or "")
     if job is None:
         return {"ok": False, "error": f"unknown job {jid!r}"}
-    rc = job["proc"].poll()
-    if rc is None:
-        job["status"] = "running"
+    proc = job.get("proc")
+    supervised = bool(job.get("supervisor_alive"))
+    if supervised:
+        # The supervisor may be mid-switch between attempts: the job is
+        # still running even though the last proc already exited.
+        with LOCK:
+            job["status"] = "running"
+        rc = None
     else:
-        job["status"] = "done" if rc == 0 else "failed"
-        job["exit_code"] = rc
+        rc = proc.poll() if proc is not None else job.get("exit_code")
+        with LOCK:
+            if rc is None:
+                job["status"] = "running"
+            else:
+                job["status"] = "done" if rc == 0 else "failed"
+                job["exit_code"] = rc
     tail = ""
     markers_text = ""
     try:
@@ -598,32 +929,47 @@ def sort_status(jid):
         tail = markers_text[-6000:]
     except Exception:
         pass
-    progress, phase = estimate_progress(markers_text, job["status"])
-    return {"ok": True, "job_id": jid, "status": job["status"], "exit_code": job["exit_code"],
-            "started_at": job["started_at"], "progress": progress, "phase": phase, "log_tail": tail,
-            "permission_denials": count_permission_denials(markers_text),
-            "worker_dir": job.get("worker_dir")}
+    with LOCK:
+        status_now = job["status"]
+        error_now = job.get("error")
+    progress, phase = estimate_progress(markers_text, status_now)
+    out = {"ok": True, "job_id": jid, "status": status_now, "exit_code": job.get("exit_code"),
+           "started_at": job["started_at"], "progress": progress, "phase": phase, "log_tail": tail,
+           "permission_denials": count_permission_denials(markers_text),
+           "worker_dir": job.get("worker_dir"), "model": job.get("model")}
+    if error_now:
+        out["error"] = error_now
+    return out
 
 SHARE_JOBS = {}
 SHARE_LOCK = threading.Lock()
 
 def _share_worker(clip_id):
+    # M5: hold SHARE_LOCK only around job-dict reads/writes (mirroring
+    # _trim_worker), never across compression/upload or the index rebuild,
+    # so share_status/current_share return promptly with live progress.
     with SHARE_LOCK:
-        job = SHARE_JOBS[clip_id]
+        job = SHARE_JOBS.get(clip_id)
+        if job is None:
+            return
         job["status"] = "running"
-        def cb(pct, phase):
+
+    def cb(pct, phase):
+        with SHARE_LOCK:
             job["progress"] = pct; job["phase"] = phase
-        try:
-            lib = apply_review._load_lib()
-            rec = next((c for c in lib["clips"] if c["id"] == clip_id), None)
-            if rec is None:
-                raise ValueError(f"no such clip id {clip_id}")
-            share = share_mod.share_record(rec, progress_cb=cb)
-            subprocess.run([sys.executable, str(TOOLS/"build_index.py")],
-                           capture_output=True, text=True, timeout=900,
-                           creationflags=NO_WINDOW_FLAGS)
+    try:
+        lib = apply_review._load_lib()
+        rec = next((c for c in lib["clips"] if c["id"] == clip_id), None)
+        if rec is None:
+            raise ValueError(f"no such clip id {clip_id}")
+        share = share_mod.share_record(rec, progress_cb=cb)
+        subprocess.run([sys.executable, str(TOOLS/"build_index.py")],
+                       capture_output=True, text=True, timeout=900,
+                       creationflags=NO_WINDOW_FLAGS)
+        with SHARE_LOCK:
             job.update(status="done", progress=100, phase="Done", url=share["url"], share=share, error=None)
-        except Exception as e:
+    except Exception as e:
+        with SHARE_LOCK:
             job.update(status="failed", phase="Failed", error=str(e))
 
 def start_share(clip_id):
@@ -750,10 +1096,31 @@ MEDIA_EXTS = {".mkv", ".mp4", ".mov", ".avi", ".webm", ".m4v", ".jpg", ".jpeg", 
 class Handler(BaseHTTPRequestHandler):
     server_version = "ClipVault/1.0"
 
+    def _send_security_headers(self):
+        # L1: anti-framing only (no script-breaking full CSP).
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Content-Security-Policy", "frame-ancestors 'none'")
+        self.send_header("X-Content-Type-Options", "nosniff")
+
+    def send_error(self, code, message=None, explain=None):
+        # BaseHTTPRequestHandler.send_error emits its own response; flag it
+        # so end_headers injects the security headers there too.
+        self._in_send_error = True
+        try:
+            super().send_error(code, message, explain)
+        finally:
+            self._in_send_error = False
+
+    def end_headers(self):
+        if getattr(self, "_in_send_error", False):
+            self._send_security_headers()
+        super().end_headers()
+
     def _send_json(self, code, obj):
         body = json.dumps(obj).encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
+        self._send_security_headers()
         self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
@@ -769,6 +1136,7 @@ class Handler(BaseHTTPRequestHandler):
         data = path.read_bytes().replace(b"__CLIPVAULT_SESSION_TOKEN__", SESSION_TOKEN.encode("utf-8"))
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
+        self._send_security_headers()
         self.send_header("Cache-Control", "no-cache")
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
@@ -802,6 +1170,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         self.send_response(206 if partial else 200)
         self.send_header("Content-Type", ctype)
+        self._send_security_headers()
         self.send_header("Content-Length", str(length))
         self.send_header("Accept-Ranges", "bytes")
         if path.name.lower() == "index.html":
@@ -951,7 +1320,9 @@ class Handler(BaseHTTPRequestHandler):
         if parsed.path == "/api/share":
             try:
                 raw = self._read_body()
-                data = json.loads(raw.decode("utf-8")) if raw else {}
+                data = json.loads(raw.decode("utf-8-sig")) if raw else {}
+                if not isinstance(data, dict):
+                    raise ValueError("request body must be a JSON object")
                 clip_id = data.get("id")
                 if not isinstance(clip_id, int):
                     raise ValueError("missing integer clip id")
@@ -970,7 +1341,9 @@ class Handler(BaseHTTPRequestHandler):
         if parsed.path == "/api/trim":
             try:
                 raw = self._read_body()
-                data = json.loads(raw.decode("utf-8")) if raw else {}
+                data = json.loads(raw.decode("utf-8-sig")) if raw else {}
+                if not isinstance(data, dict):
+                    raise ValueError("request body must be a JSON object")
                 clip_id = data.get("id")
                 if isinstance(clip_id, bool) or clip_id is None or clip_id == "":
                     raise ValueError("missing clip id")
@@ -1000,7 +1373,9 @@ class Handler(BaseHTTPRequestHandler):
             raw = self._read_body()
             if not raw:
                 raise ValueError("bad Content-Length")
-            data = json.loads(raw.decode("utf-8"))
+            data = json.loads(raw.decode("utf-8-sig"))
+            if not isinstance(data, dict):
+                raise ValueError("request body must be a JSON object")
             decisions = data.get("decisions")
             with LOCK:
                 results = apply_review.apply_decisions_list(decisions, rebuild=True)

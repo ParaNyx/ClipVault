@@ -12,6 +12,13 @@ and write one JSON decisions file.
   `library.json` directly — `apply_decisions.py` and `build_index.py` own those.
 - NEVER move/rename a clip yourself. Only `apply_decisions.py` moves files,
   and only files directly inside `_inbox`.
+- Only run the flow scripts named in this file (`extract_frames.py`,
+  `apply_decisions.py`, `redescribe.py`). Do NOT probe the environment
+  (`python --version`, `Get-ChildItem`, `Get-Location`, ...): the permission
+  cage denies everything else by design, and a denial is not an error you
+  need to work around.
+- Read files by ABSOLUTE path (the workdir and repo paths given in your
+  prompt). Relative reads may be denied by the cage.
 - If you are unsure what a clip shows, that's what `_review` is for (below).
 
 ## Step 1 — extract frames
@@ -42,10 +49,14 @@ Batch consistency matters: clips from the same recording session (same HUD, art 
 
 ## Redescribe mode (existing library clips, descriptions only)
 
-Only when the prompt says "Redescribe existing clips … in place". This mode never moves, renames or deletes files, and never changes a clip's game or status. Steps:
+Only when the prompt says "Redescribe existing clips … in place". This mode never moves, renames or deletes files, and never changes a clip's game or status.
+
+Stay on the shortest path. Do NOT read the tool source (`redescribe.py`, `extract_frames.py`, `clip_common.py`, ...) - you already know everything you need from this file. Do NOT write helper or analysis scripts, and do NOT run inline python (`python -c`). The cage denies all of that, and a denial is final, not a puzzle to route around. The only commands you run are the two `redescribe.py` steps below, and the only file you write is `redescribe-decisions.json`. Trimmed clips are described from their own frames - do not try to match them against other clips.
+
+Steps:
 
 1. Run `python tools/redescribe.py prepare --workdir "<workdir from the prompt>"`. It links the library clips into the workdir, writes `manifest.json` (library id ↔ linked filename ↔ old slug/description), extracts frames, and prints `REDESCRIBE_READY`.
-2. Read every `sheet_*.jpg` in the workdir exactly as in normal sorting, including the mandatory dense/audio-peak extra frames for longer clips. Each clip's library id is the numeric prefix of its linked filename in `manifest.json` (also in `meta.json` paths).
+2. Read every `sheet_*.jpg` in the workdir exactly ONCE each, as in normal sorting, including the mandatory dense/audio-peak extra frames for longer clips. Open an individual frame (`cNNN_*.jpg` / `aNNN.jpg`) only when a sheet is genuinely not enough - do not re-read sheets you already looked at. Each clip's library id is the numeric prefix of its linked filename in `manifest.json` (also in `meta.json` paths).
 3. Write `<workdir>/redescribe-decisions.json` — and nothing else by hand:
    `{"decisions": [{"id": <library id>, "slug": "...", "description": "...", "poster_pct": 35, "confidence": "high|medium|low", "reason": "brief evidence"}]}`
    Omit clips you cannot describe confidently (they keep their old text). Sweeping improvements are the point: describe the arc (beginning → key event → outcome), not just the setting.
