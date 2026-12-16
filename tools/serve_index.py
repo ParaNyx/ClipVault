@@ -884,7 +884,9 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_json(400, {"ok": False, "error": "missing clip id"})
                 return
             try:
-                self._send_json(200, {"ok": True, **trim_mod.get_trim_info(cid)})
+                _tinfo = trim_mod.get_trim_info(cid)
+                _tinfo.pop("_probe_cache_key", None)  # internal identity binding, never serialized
+                self._send_json(200, {"ok": True, **_tinfo})
             except ValueError as e:
                 self._send_json(400, {"ok": False, "error": str(e)})
             except RuntimeError as e:

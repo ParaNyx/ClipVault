@@ -13,6 +13,7 @@ Used by serve_index.py (POST /api/trim, GET /api/trim-keyframes):
 """
 import argparse, copy, json, math, os, re, subprocess, sys, tempfile, threading
 from collections import deque
+from contextlib import contextmanager
 from pathlib import Path
 from datetime import datetime
 
@@ -97,6 +98,42 @@ def probe_keyframes(path):
 PROBE_CACHE_MAX = 32
 _PROBE_CACHE = {}
 _PROBE_CACHE_LOCK = threading.Lock()
+# Per-(key, kind) single-flight state (1.4.5): concurrent same-file probes
+# coalesce onto one underlying probe round -- waiters block on the flight
+# lock, then re-check the cache and hit. Entries are refcounted and removed
+# when the last holder/waiter leaves, so the dict stays bounded by live
+# concurrency. clear_probe_cache() deliberately does NOT clear flight
+# locks: dropping one mid-flight would let a second probe round start
+# alongside the running one.
+_PROBE_FLIGHT_LOCKS = {}
+_PROBE_FLIGHT_REFS = {}
+
+
+@contextmanager
+def _single_flight(flight_key):
+    with _PROBE_CACHE_LOCK:
+        lock = _PROBE_FLIGHT_LOCKS.get(flight_key)
+        if lock is None:
+            lock = threading.Lock()
+            _PROBE_FLIGHT_LOCKS[flight_key] = lock
+        _PROBE_FLIGHT_REFS[flight_key] = _PROBE_FLIGHT_REFS.get(flight_key, 0) + 1
+    lock.acquire()
+    try:
+        yield
+    finally:
+        with _PROBE_CACHE_LOCK:
+            refs = _PROBE_FLIGHT_REFS.get(flight_key, 1) - 1
+            if refs <= 0:
+                _PROBE_FLIGHT_REFS.pop(flight_key, None)
+                # Remove only our own lock object; the probe/cache work is
+                # already finished by the time we get here, so a racing
+                # newcomer creating a fresh lock can only hit the cache
+                # (or, after a failed probe, retry -- never overlap).
+                if _PROBE_FLIGHT_LOCKS.get(flight_key) is lock:
+                    del _PROBE_FLIGHT_LOCKS[flight_key]
+            else:
+                _PROBE_FLIGHT_REFS[flight_key] = refs
+        lock.release()
 
 
 def _probe_cache_key(path):
@@ -127,7 +164,10 @@ def _probe_cache_put(key, kind, value):
 
 
 def probe_media_cached(path):
-    """probe_media with the in-process cache (unchanged files probe once)."""
+    """probe_media with the in-process cache (unchanged files probe once).
+
+    Single-flight per cache key: N concurrent same-file callers coalesce
+    into ONE underlying probe; different files probe independently."""
     try:
         key = _probe_cache_key(path)
     except OSError:
@@ -135,13 +175,19 @@ def probe_media_cached(path):
     hit = _probe_cache_get(key, "media")
     if hit is not None:
         return hit
-    info = probe_media(path)
-    _probe_cache_put(key, "media", info)
-    return info
+    with _single_flight((key, "media")):
+        hit = _probe_cache_get(key, "media")
+        if hit is not None:
+            return hit
+        info = probe_media(path)
+        _probe_cache_put(key, "media", info)
+        return info
 
 
 def probe_keyframes_cached(path):
-    """probe_keyframes with the in-process cache (unchanged files probe once)."""
+    """probe_keyframes with the in-process cache (unchanged files probe once).
+
+    Single-flight per cache key, as probe_media_cached."""
     try:
         key = _probe_cache_key(path)
     except OSError:
@@ -149,9 +195,80 @@ def probe_keyframes_cached(path):
     hit = _probe_cache_get(key, "keyframes")
     if hit is not None:
         return hit
-    keyframes = probe_keyframes(path)
-    _probe_cache_put(key, "keyframes", keyframes)
-    return keyframes
+    with _single_flight((key, "keyframes")):
+        hit = _probe_cache_get(key, "keyframes")
+        if hit is not None:
+            return hit
+        keyframes = probe_keyframes(path)
+        _probe_cache_put(key, "keyframes", keyframes)
+        return keyframes
+
+
+def _normalize_probe_cache_key(raw):
+    """(path, size, mtime_ns) tuple from a supplied key (tuple or JSON list)."""
+    if isinstance(raw, (list, tuple)) and len(raw) == 3:
+        try:
+            return (str(raw[0]), int(raw[1]), int(raw[2]))
+        except (TypeError, ValueError):
+            return None
+    return None
+
+
+def _trusted_validated_info(validated_info, src):
+    """(duration, keyframes) from caller-supplied validated_info, but ONLY
+    when it is bound to this source file's identity: its attached probe-
+    cache key must equal the file's current key (resolved path + size +
+    mtime_ns) AND its duration/keyframes must match the authoritative
+    cached probe for that key (cache lookup only -- no new probe). Any
+    bogus/stale/key-less shape returns None and the caller probes
+    authoritatively itself, so a smuggled 999s validation on a 12s clip
+    can never register an out-of-range trim."""
+    if not isinstance(validated_info, dict):
+        return None
+    try:
+        _vdur_raw = validated_info["duration"]
+        _vkf_raw = validated_info["keyframes"]
+    except (KeyError, TypeError):
+        return None
+    if isinstance(_vdur_raw, bool) or not isinstance(_vdur_raw, (int, float)):
+        return None
+    _vdur = float(_vdur_raw)
+    if not math.isfinite(_vdur) or _vdur < 0:
+        return None
+    if not isinstance(_vkf_raw, (list, tuple)):
+        return None
+    _vkf = []
+    for _k in _vkf_raw:
+        if isinstance(_k, bool) or not isinstance(_k, (int, float)):
+            return None
+        _f = float(_k)
+        if not math.isfinite(_f) or _f < 0:
+            return None
+        _vkf.append(_f)
+    supplied_key = _normalize_probe_cache_key(
+        validated_info.get("_probe_cache_key", validated_info.get("probe_cache_key")))
+    if supplied_key is None:
+        return None
+    try:
+        current_key = _probe_cache_key(src)
+    except OSError:
+        return None
+    if supplied_key != current_key:
+        return None
+    cached_media = _probe_cache_get(current_key, "media")
+    cached_kf = _probe_cache_get(current_key, "keyframes")
+    if cached_media is None or cached_kf is None:
+        return None
+    try:
+        if abs(float(cached_media["duration"]) - _vdur) > 0.01:
+            return None
+    except (TypeError, ValueError, KeyError):
+        return None
+    if len(cached_kf) != len(_vkf):
+        return None
+    if any(abs(float(a) - b) > 0.01 for a, b in zip(cached_kf, _vkf)):
+        return None
+    return _vdur, _vkf
 
 
 def max_keyframe_gap(keyframes, duration):
@@ -364,9 +481,18 @@ def get_trim_info(clip_id):
     info = probe_media_cached(src)
     keyframes = probe_keyframes_cached(src)
     gap = max_keyframe_gap(keyframes, info["duration"])
-    return {"id": rec.get("id"), "duration": round(info["duration"], 3),
-            "keyframes": keyframes, "coarse": gap > COARSE_GAP_SEC,
-            "max_gap": round(gap, 3)}
+    result = {"id": rec.get("id"), "duration": round(info["duration"], 3),
+              "keyframes": keyframes, "coarse": gap > COARSE_GAP_SEC,
+              "max_gap": round(gap, 3)}
+    # Bind this validation to the source file's probe-cache identity so
+    # do_trim can verify a threaded validated_info against the CURRENT
+    # file (see _trusted_validated_info). Internal only: HTTP handlers
+    # strip underscore keys before serializing (serve_index).
+    try:
+        result["_probe_cache_key"] = _probe_cache_key(src)
+    except OSError:
+        pass
+    return result
 
 
 def run_ffmpeg_trim(src, dst, start, length, progress_cb=None):
@@ -418,8 +544,12 @@ def do_trim(clip_id, start, end, trash_original=False, progress_cb=None, rebuild
     in-process LIBRARY_LOCK (see clip_common) immediately before writing,
     so concurrent edits made during probing/cutting are preserved.
     `validated_info` (server path) threads start_trim's probe results in
-    so media+keyframes are not re-probed; direct CLI calls probe via the
-    cache instead."""
+    so media+keyframes are not re-probed -- but it is honoured ONLY when
+    bound to this file's probe-cache key and matching the authoritative
+    cached probe for that key (see _trusted_validated_info); anything
+    else (bogus, stale, key-less) falls back to the cached probes below,
+    which validate against the real file. Direct CLI calls probe via
+    the cache instead."""
     def cb(pct, phase):
         if progress_cb:
             progress_cb(pct, phase)
@@ -438,19 +568,14 @@ def do_trim(clip_id, start, end, trash_original=False, progress_cb=None, rebuild
         raise ValueError("clip is in trash - restore it before trimming")
     src = _clip_src(rec)
     cb(5, "Checking clip\u2026")
-    if validated_info is not None:
-        # Server path: start_trim already probed (cached) and validated;
-        # thread that info through instead of re-probing media+keyframes.
-        # Shape is checked here so a bad prefetched value fails plainly
-        # and falls back to the cached probes below.
-        try:
-            _vdur = float(validated_info["duration"])
-            _vkf = [float(k) for k in validated_info["keyframes"]]
-            info = {"duration": _vdur}
-            keyframes = _vkf
-        except (TypeError, ValueError, KeyError):
-            info = probe_media_cached(src)
-            keyframes = probe_keyframes_cached(src)
+    trusted = _trusted_validated_info(validated_info, src) if validated_info is not None else None
+    if trusted is not None:
+        # Server path: start_trim's probe is bound to this file's cache
+        # key and matches the authoritative cached probe, so thread it
+        # through instead of re-probing media+keyframes (cache/CPU win
+        # preserved). Untrusted values never reach validate_range.
+        info = {"duration": trusted[0]}
+        keyframes = trusted[1]
     else:
         info = probe_media_cached(src)
         keyframes = probe_keyframes_cached(src)

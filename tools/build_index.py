@@ -106,10 +106,12 @@ def valid_css_color(value, fallback=None):
     return fallback
 
 def safe_http_url(url):
-    """Return `url` only for http/https URLs with a host; else "".
+    """Return `url` only for https URLs with a host; else "".
 
     Share URLs from an imported library must never reach an href with a
-    `javascript:` (or similar) scheme."""
+    `javascript:` (or similar) scheme -- and plain http is dropped too:
+    all legit shares are https (Catbox), and http navigation would
+    expose the click to cleartext tampering/downgrade."""
     if not isinstance(url, str):
         return ""
     u = url.strip()
@@ -117,10 +119,10 @@ def safe_http_url(url):
         p = urlparse(u)
     except Exception:
         return ""
-    return u if p.scheme.lower() in ("http", "https") and p.netloc else ""
+    return u if p.scheme.lower() == "https" and p.netloc else ""
 
 def sanitized_shares(shares):
-    """Share records safe to emit: dict entries whose URL is http(s)."""
+    """Share records safe to emit: dict entries whose URL is https."""
     out = []
     for s in shares or []:
         if not isinstance(s, dict):
@@ -131,13 +133,29 @@ def sanitized_shares(shares):
     return out
 
 
+_CSV_STRIP_EXTRA = frozenset(
+    "\ufeff\u200b\u200c\u200d\u2060"  # BOM / zero-width space, ZWNJ, ZWJ, word joiner
+    "\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a"
+    "\u202f\u205f\u3000"              # NBSP, ogham/figure/en/em spaces, narrow NBSP, ideographic
+    "\x85\x1c\x1d\x1e\x1f\x7f")
+
+
 def csv_safe(v):
     """Prefix spreadsheet-formula leading characters so cells stay text.
 
     Leading whitespace/control characters are stripped before the test,
-    so ` =cmd` cannot slip a formula past the prefix as plain text."""
+    so ` =cmd` cannot slip a formula past the prefix as plain text. The
+    strip set covers unicode whitespace (Python str.isspace(): NBSP,
+    em/ideographic spaces, NEL, ...) plus explicit BOM/zero-width
+    characters, so cells like "\\ufeff=cmd" or "\\u200b+2+2" are caught
+    too. When neutralised the result is `'` + the stripped cell; legit
+    leading-space text that is not a formula keeps its original form
+    exactly."""
     s = "" if v is None else str(v)
-    stripped = s.lstrip(" \t\r\n\v\f\x00\x01\x02\x03\x04\x05\x06\x07\x08\x0e\x0f\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19\x1a\x1b\x1c\x1d\x1e\x1f\x7f")
+    i = 0
+    while i < len(s) and (s[i].isspace() or s[i] in _CSV_STRIP_EXTRA or ord(s[i]) < 32):
+        i += 1
+    stripped = s[i:]
     return "'" + stripped if stripped[:1] in ("=", "+", "-", "@", "|", "%") else s
 
 
@@ -1493,7 +1511,7 @@ function renderShares(list){
   if(!list||!list.length){ lbShareBox.hidden=true; return; }
   const s=list[0];
   let safeUrl='';
-  try{ const u=new URL(s.url); if(u.protocol==='http:'||u.protocol==='https:') safeUrl=u.href; }catch(e){}
+  try{ const u=new URL(s.url); if(u.protocol==='https:') safeUrl=u.href; }catch(e){}
   if(!safeUrl){ lbShareBox.hidden=true; return; }
   lbShareBox.hidden=false;
   const a=document.createElement('a'); a.href=safeUrl; a.target='_blank'; a.rel='noopener'; a.textContent=safeUrl;
@@ -1522,7 +1540,7 @@ async function pollShare(clipId){
             const wasUploaded=current.dataset.uploaded==='1';
             current.dataset.uploaded='1';
             if(!current.querySelector('.upbadge')){ const b=document.createElement('span'); b.className='upbadge'; b.textContent='LINKED'; const tw=current.querySelector('.thumbwrap'); if(tw) tw.appendChild(b); }
-            if(!current.querySelector('.cardlink') && job.share.url){ try{ const u=new URL(job.share.url); if(u.protocol==='http:'||u.protocol==='https:'){ const a=document.createElement('a'); a.className='cardlink'; a.href=u.href; a.target='_blank'; a.rel='noopener'; a.title=u.href; a.textContent='Link'; const mt=current.querySelector('.meta'); if(mt) mt.appendChild(a); } }catch(e){} }
+            if(!current.querySelector('.cardlink') && job.share.url){ try{ const u=new URL(job.share.url); if(u.protocol==='https:'){ const a=document.createElement('a'); a.className='cardlink'; a.href=u.href; a.target='_blank'; a.rel='noopener'; a.title=u.href; a.textContent='Link'; const mt=current.querySelector('.meta'); if(mt) mt.appendChild(a); } }catch(e){} }
             if(!wasUploaded){ const upBtn=document.querySelector('.fbtn[data-filter="Uploaded"]'); if(upBtn){ const m=upBtn.textContent.match(/\\((\\d+)\\)/); if(m) upBtn.textContent='Uploaded ('+(+m[1]+1)+')'; } }
           }
         }

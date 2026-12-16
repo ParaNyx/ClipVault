@@ -430,7 +430,10 @@ class TestFindTool(unittest.TestCase):
                    / "Gyan.FFmpeg_Microsoft.Winget.Source_8wekyb3d8bbwe"
                    / "ffmpeg-9.1-full_build" / "bin" / exe_name)
             exe.parent.mkdir(parents=True)
-            exe.write_bytes(b"fake")
+            # 1.4.5: Packages-tier candidates need a plausible size (>= 1 MB).
+            with open(exe, "wb") as f:
+                f.seek(2 * 1024 * 1024 - 1)
+                f.write(b"x")
             with mock.patch.object(clip_common.shutil, "which", return_value=None):
                 got = clip_common.find_tool("ffprobe", project=td / "proj",
                                             localappdata=td / "lad", home=td / "home")

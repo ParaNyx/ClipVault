@@ -53,9 +53,10 @@ class TestXssEscapingHelpers(unittest.TestCase):
     def test_safe_http_url_allowlist(self):
         self.assertEqual(build_index.safe_http_url("https://files.catbox.moe/x.mp4"),
                          "https://files.catbox.moe/x.mp4")
-        self.assertEqual(build_index.safe_http_url("http://example.test/x"), "http://example.test/x")
+        # 1.4.5 (D144-1): https-only -- plain http is dropped like javascript:
+        self.assertEqual(build_index.safe_http_url("http://example.test/x"), "")
         for bad in ("javascript:alert(4)", "data:text/html,hi", "//example.test/x",
-                    "https://", "", None, 7):
+                    "http://files.catbox.moe/x.mp4", "https://", "", None, 7):
             self.assertEqual(build_index.safe_http_url(bad), "", bad)
 
     def test_csv_safe_whitespace_and_control_formulas(self):
@@ -401,9 +402,11 @@ class TestTrimProbeCache(unittest.TestCase):
         with mock.patch.object(trim_mod, "probe_media", media), \
                 mock.patch.object(trim_mod, "probe_keyframes", keyframes), \
                 mock.patch.object(trim_mod, "run_ffmpeg_trim", fake_run):
-            trim_mod.do_trim(7, 2.0, 8.0, rebuild=False,
-                             validated_info={"duration": 12.0,
-                                             "keyframes": [0.0, 2.0, 4.0, 6.0, 8.0, 10.0, 12.0]})
+            # 1.4.5 (D144-2): the trusted path is the identity-bound info
+            # from get_trim_info (probe-cache key attached internally).
+            info = trim_mod.get_trim_info(7)
+            counts.clear()
+            trim_mod.do_trim(7, 2.0, 8.0, rebuild=False, validated_info=info)
         # No keyframe probe at all; media probed once (the output verify).
         self.assertEqual(counts.get("keyframes", 0), 0)
         self.assertEqual(counts.get("media"), 1)
@@ -524,10 +527,15 @@ class TestSortOnceCage(unittest.TestCase):
 
 # ---------------------------------------------------------------- Fix 4
 class TestFindToolHardening(unittest.TestCase):
-    def _exe(self, base):
+    def _exe(self, base, size=2 * 1024 * 1024):
+        """Fixture exe at `base`. 1.4.5: Packages-tier candidates need a
+        plausible size (>= 1 MB), so the default fixture is a sparse
+        real-sized file; pass a tiny size for planted-stub cases."""
         p = Path(base) / f"ffprobe{EXE}"
         p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_bytes(b"fake")
+        with open(p, "wb") as f:
+            f.seek(max(0, size - 1))
+            f.write(b"x")
         return p
 
     def _call(self, td, proj=None, lad=None, home=None):
@@ -549,6 +557,42 @@ class TestFindToolHardening(unittest.TestCase):
             got = self._call(td, lad=td / "lad")
             self.assertEqual(Path(got), new)
             self.assertNotEqual(Path(got), old)
+
+    def test_tiny_fake_gyan_999_loses_to_real_gyan(self):
+        # 1.4.5 (N4): a tiny planted Gyan.FFmpeg_999.0 stub fails the
+        # Packages size floor and loses to the real-sized 7.1 install.
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            self._exe(td / "lad/Microsoft/WinGet/Packages/Gyan.FFmpeg_999.0_x64/bin",
+                      size=4)
+            real = self._exe(td / "lad/Microsoft/WinGet/Packages/Gyan.FFmpeg_7.1.1_x64/bin")
+            self.assertEqual(Path(self._call(td, lad=td / "lad")), real)
+
+    def test_tiny_zzz_only_loses_to_bundled(self):
+        # 1.4.5 (N4): a planted-only tiny package no longer beats the
+        # bundled project folders.
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            self._exe(td / "lad/Microsoft/WinGet/Packages/ZZZ.Attacker_9.9/bin",
+                      size=4)
+            bundled = self._exe(td / "proj/tools/ffmpeg/bin")
+            self.assertEqual(Path(self._call(td, proj=td / "proj", lad=td / "lad")),
+                             bundled)
+
+    def test_large_unparseable_package_loses_to_program_files(self):
+        # 1.4.5 (N4 tier order): strict Gyan Packages sit before the known
+        # dirs, but remaining/unparseable Packages sit after them -- a
+        # real-sized ZZZ package beats bundled yet loses to Program Files.
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            self._exe(td / "lad/Microsoft/WinGet/Packages/ZZZ.Attacker_9.9/bin")
+            pf_exe = self._exe(td / "pf/ffmpeg/bin")
+            with mock.patch.object(clip_common.shutil, "which", return_value=None), \
+                    mock.patch.dict(os.environ, {"ProgramFiles": str(td / "pf"),
+                                                  "ProgramW6432": str(td / "pf-empty")}):
+                got = clip_common.find_tool("ffprobe", project=td / "proj",
+                                            localappdata=td / "lad", home=td / "home")
+            self.assertEqual(Path(got), pf_exe)
 
     def test_links_beats_packages(self):
         with tempfile.TemporaryDirectory() as td:

@@ -108,11 +108,19 @@ def run_sort_once(opencode_exe=None, model=None, worker_parent=None, library=Non
     last_rc = 1
     for attempt_model in models_to_try:
         cmd = build_run_cmd(exe, attempt_model, worker_prompt)
-        proc = subprocess.Popen(
-            cmd, cwd=str(job_dir), env=worker_child_env(),
-            stdin=subprocess.DEVNULL,
-            creationflags=NO_WINDOW_FLAGS)
-        last_rc = proc.wait()
+        try:
+            proc = subprocess.Popen(
+                cmd, cwd=str(job_dir), env=worker_child_env(),
+                stdin=subprocess.DEVNULL,
+                creationflags=NO_WINDOW_FLAGS)
+            last_rc = proc.wait()
+        except OSError as e:
+            # Spawn failure (exe vanished/became unexecutable between the
+            # cage preflight and spawn): plain one-line error, exit 2,
+            # no traceback -- same contract as the other early failures.
+            # The fallback model uses the same exe, so retrying it could
+            # only fail the same way.
+            return 2, f"sort worker could not be started: {' '.join(str(e).split())}"
         if last_rc == 0:
             return 0, f"sort worker finished (worker dir {job_dir})"
         if attempt_model is not None and len(models_to_try) > 1:
