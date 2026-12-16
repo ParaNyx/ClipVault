@@ -35,7 +35,7 @@ ELIGIBLE_STATUSES = ("sorted", "review")
 
 def load_lib():
     if LIB.is_file():
-        return json.loads(LIB.read_text(encoding="utf-8"))
+        return json.loads(LIB.read_text(encoding="utf-8-sig"))
     return {"version": 1, "clips": [], "playlists": [], "game_colors": {}, "game_order": []}
 
 
@@ -56,26 +56,16 @@ def clip_id_from_link_name(name):
         return None
 
 
-def _prune_old_workdirs(parent, days=7):
-    """Remove stale redescribe workdirs (frames/sheets) older than `days`."""
-    import time as _time
-    cutoff = _time.time() - days * 86400
-    try:
-        siblings = list(Path(parent).iterdir())
-    except Exception:
-        return
-    for sibling in siblings:
-        try:
-            if sibling.is_dir() and sibling.stat().st_mtime < cutoff:
-                shutil.rmtree(sibling, ignore_errors=True)
-        except OSError:
-            continue
-
-
 def prepare(workdir):
     workdir = Path(workdir)
     workdir.mkdir(parents=True, exist_ok=True)
-    _prune_old_workdirs(workdir.parent)
+    # C1: prepare must never delete anything outside `workdir` itself.
+    # The old sibling-pruning here rmtree'd every >7d-old directory in
+    # workdir.parent (an arbitrary caller-supplied path, or the cwd for a
+    # relative --workdir), including directories ClipVault never created.
+    # Retention pruning is not needed to make prepare correct -- workdirs
+    # live in temp storage the OS/caller already owns -- so it is removed
+    # outright rather than gated on marker/name heuristics.
     lib = load_lib()
     manifest = []
     skipped = []
@@ -158,7 +148,7 @@ def apply_decisions_to_lib(lib, decisions, allowed_ids=None):
 
 def apply(workdir):
     workdir = Path(workdir)
-    decisions = json.loads((workdir / "redescribe-decisions.json").read_text(encoding="utf-8")).get("decisions", [])
+    decisions = json.loads((workdir / "redescribe-decisions.json").read_text(encoding="utf-8-sig")).get("decisions", [])
     lib = load_lib()
     backup = None
     if LIB.is_file():
@@ -167,7 +157,7 @@ def apply(workdir):
     manifest_path = workdir / "manifest.json"
     allowed_ids = None
     if manifest_path.is_file():
-        allowed_ids = {m["id"] for m in json.loads(manifest_path.read_text(encoding="utf-8"))}
+        allowed_ids = {m["id"] for m in json.loads(manifest_path.read_text(encoding="utf-8-sig"))}
     report = apply_decisions_to_lib(lib, decisions, allowed_ids=allowed_ids)
     atomic_write_json(LIB, lib)
     summary = {

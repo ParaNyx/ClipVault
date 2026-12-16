@@ -73,7 +73,7 @@ def main():
     inbox = Path(args.inbox)
     inbox.mkdir(parents=True, exist_ok=True)
     if args.manifest:
-        entries = json.loads(Path(args.manifest).read_text(encoding="utf-8"))
+        entries = json.loads(Path(args.manifest).read_text(encoding="utf-8-sig"))
         files = [Path(e.get("source_path") or e.get("path")) for e in entries]
     else:
         files = sorted(p for p in inbox.iterdir() if p.is_file() and p.suffix.lower() in EXTS)

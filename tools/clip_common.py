@@ -20,7 +20,7 @@ LIBRARY = Path(os.environ.get("CLIPVAULT_LIBRARY") or (_sibling if _sibling.is_d
 ROOT = LIBRARY  # media library root (legacy alias used for clip paths)
 TOOLS = PROJECT/"tools"
 
-VERSION = "1.4.5"
+VERSION = "1.4.6"
 
 # In-process library lock (1.4.4): serializes load->mutate->write sections
 # of library.json between threads of ONE server process (trim registration,
@@ -440,6 +440,10 @@ def valid_game_name(name):
     s = sanitize_game_name(name)
     if not (2 <= len(s) <= 40):
         return False
+    if len(s) >= 5 and s.startswith("__") and s.endswith("__"):
+        # Reserved: template placeholders in build_index are __NAME__-shaped;
+        # a user category must never be placeholder-shaped (H2).
+        return False
     if s.lower() in RESERVED_GAMES:
         return False
     if any(ord(ch) < 32 for ch in s):
@@ -575,7 +579,7 @@ def write_last_sort(ids, label):
     with _LAST_SORT_LOCK:
         existing_ids = []
         try:
-            prev = json.loads(out.read_text(encoding="utf-8"))
+            prev = json.loads(out.read_text(encoding="utf-8-sig"))
             if isinstance(prev, dict):
                 ts = datetime.fromisoformat(prev["ts"])
                 age = (datetime.now() - ts).total_seconds()

@@ -39,14 +39,20 @@ def probe(path):
         raise RuntimeError(f"ffprobe found no media in {path}: {(r.stderr or '')[:200]}")
     width = height = 0
     codec = ""
+    video_streams = 0
+    audio_streams = 0
     for s in data.get("streams", []):
         if s.get("codec_type") == "video":
-            width, height = s.get("width", 0), s.get("height", 0)
-            codec = s.get("codec_name", "")
-            break
+            video_streams += 1
+            if not codec:
+                width, height = s.get("width", 0), s.get("height", 0)
+                codec = s.get("codec_name", "")
+        elif s.get("codec_type") == "audio":
+            audio_streams += 1
     return {"duration": float(data["format"]["duration"]), "width": width, "height": height,
             "codec": codec, "format": data["format"].get("format_name", ""),
-            "size": Path(path).stat().st_size}
+            "size": Path(path).stat().st_size,
+            "video_streams": video_streams, "audio_streams": audio_streams}
 
 _ENCODER = None
 def pick_encoder():
@@ -79,6 +85,40 @@ def pick_encoder():
             except Exception: pass
     raise RuntimeError("no working H.264 encoder found in ffmpeg (tested libx264/nvenc/amf/qsv/mf/openh264/bytevc0)")
 
+def run_remux(src, dst, audio_streams=None):
+    """Stream-copy src to dst (MP4) keeping ONLY the first video stream
+    and the FIRST audio stream, with no metadata carried over (H3).
+
+    First-audio-only is deliberate: uploading track 2+ (a separate mic
+    or Discord track in OBS recordings) must never happen silently.
+    NOTE for the share confirm dialog (build_index.py, mother integrates):
+    it must say only the first audio track is uploaded -- and that in
+    OBS that track is often a full mix. A video-only source remuxes
+    video-only. Raises RuntimeError on failure; callers must not fall
+    back to uploading the original.
+    """
+    ffmpeg = find_tool("ffmpeg")
+    if audio_streams is None:
+        try:
+            audio_streams = probe(src).get("audio_streams")
+        except Exception:
+            audio_streams = None
+    map_args = ["-map", "0:v:0"]
+    if audio_streams is None:
+        map_args += ["-map", "0:a:0?"]  # probe unavailable: optional, never required
+    elif int(audio_streams) > 0:
+        map_args += ["-map", "0:a:0"]
+    cmd = [ffmpeg, "-hide_banner", "-loglevel", "error",
+           "-i", str(src)] + map_args + \
+          ["-c", "copy", "-map_metadata", "-1",
+           "-movflags", "+faststart", "-y", str(dst)]
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=900,
+                       creationflags=NO_WINDOW_FLAGS)
+    if r.returncode != 0:
+        raise RuntimeError(f"ffmpeg remux failed (exit {r.returncode}): {(r.stderr or '')[-400:]}")
+    if not Path(dst).is_file() or Path(dst).stat().st_size == 0:
+        raise RuntimeError("ffmpeg remux produced no output file")
+
 def run_compress(src, dst, scale_w, crf, duration, progress_cb=None):
     ffmpeg = find_tool("ffmpeg")
     enc = pick_encoder()
@@ -92,10 +132,13 @@ def run_compress(src, dst, scale_w, crf, duration, progress_cb=None):
         vargs = ["-c:v", enc, "-b:v", bitrate, "-maxrate", bitrate, "-bufsize", "16M"]
     else:  # h264_mf / libopenh264 / libbytevc0
         vargs = ["-c:v", enc, "-b:v", bitrate]
+    # Explicit first-video + first-audio selection (0:a:0? keeps
+    # video-only sources working) and no metadata carry-over (H3): the
+    # compressed upload must not leak format/stream tags either.
     cmd = [ffmpeg, "-hide_banner", "-loglevel", "error", "-progress", "pipe:1", "-nostats",
-           "-i", str(src), "-vf", vf] + vargs + \
-          ["-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart",
-           "-y", str(dst)]
+           "-i", str(src), "-map", "0:v:0", "-map", "0:a:0?", "-vf", vf] + vargs + \
+          ["-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k", "-map_metadata", "-1",
+           "-movflags", "+faststart", "-y", str(dst)]
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                             creationflags=NO_WINDOW_FLAGS)
     from collections import deque
@@ -203,7 +246,12 @@ def _confirm_serves(url, progress_cb=None):
     return False
 
 def share_file(src, progress_cb=None, dry_run=False):
-    """Compress (only if needed) and upload to Catbox; return the share record."""
+    """Compress (only if needed) and upload to Catbox; return the share record.
+
+    H3: NEVER upload the original file. A browser-ready h264 MP4 is
+    stream-copied to a temp remux (first video + first audio track only,
+    all metadata stripped) and the COPY is uploaded, with no fallback to
+    the original if the remux fails."""
     src = Path(src)
     info = probe(src)
     size = src.stat().st_size
@@ -214,7 +262,13 @@ def share_file(src, progress_cb=None, dry_run=False):
     upload_path, compressed = src, False
     tmpdir = None
     try:
-        if size > CATBOX_LIMIT or not browser_ready:
+        if browser_ready and size <= CATBOX_LIMIT:
+            cb(5, "Preparing a clean copy to share…")
+            tmpdir = Path(tempfile.mkdtemp(prefix="clipvault-share-"))
+            dst = tmpdir/(src.stem + "_shared.mp4")
+            run_remux(src, dst, audio_streams=info.get("audio_streams"))
+            upload_path = dst
+        elif size > CATBOX_LIMIT or not browser_ready:
             cb(5, "Compressing to browser-friendly MP4\u2026")
             tmpdir = Path(tempfile.mkdtemp(prefix="clipvault-share-"))
             dst = tmpdir/(src.stem + "_shared.mp4")
@@ -252,7 +306,7 @@ def share_file(src, progress_cb=None, dry_run=False):
             shutil.rmtree(tmpdir, ignore_errors=True)
 
 def load_lib():
-    return json.loads(LIB.read_text(encoding="utf-8"))
+    return json.loads(LIB.read_text(encoding="utf-8-sig"))
 
 def save_lib(lib):
     atomic_write_json(LIB, lib)

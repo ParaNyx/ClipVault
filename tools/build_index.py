@@ -26,31 +26,104 @@ ACCENTS = {
 TRASH_DIR = ROOT/"_trash"
 
 def purge_expired_trash(lib):
-    """Permanently delete trashed clips older than 30 days."""
+    """Permanently delete trashed clips older than 30 days.
+
+    Guarded (H5): if the library root does not exist or is not a directory,
+    abort before any mutation and return the library unchanged (0 purged).
+    A record is dropped only after its file unlink succeeds (a missing file
+    counts as success; any other OSError keeps the record and reports it).
+    Purged ids are also removed from every playlist in the same write
+    (M4 playlist-cleanup half)."""
+    if not isinstance(lib, dict):
+        return lib
+    try:
+        root_ok = ROOT.is_dir()
+    except Exception:
+        root_ok = False
+    if not root_ok:
+        print(f"WARNING: library root {ROOT} does not exist - skipping expired-trash purge (no records dropped)")
+        return lib
     now = datetime.now()
-    keep, purged = [], 0
-    for c in lib["clips"]:
-        if c.get("status") == "trashed":
+    trash_dir = ROOT / "_trash"
+    keep, purged_ids, failed = [], [], 0
+    for c in lib.get("clips") or []:
+        if isinstance(c, dict) and c.get("status") == "trashed":
             exp = None
             f = contained_path(ROOT, c.get("rel_path"))
             try:
                 exp = datetime.fromisoformat(c.get("trashed_at", ""))
             except Exception:
-                if f is not None and f.is_file():
-                    exp = datetime.fromtimestamp(f.stat().st_mtime)
-            if exp is not None and (now - exp).days >= 30:
                 try:
-                    if f.is_file() and f.resolve().is_relative_to(TRASH_DIR.resolve()):
-                        f.unlink()
-                except Exception:
-                    pass
-                purged += 1
-                continue
+                    if f is not None and f.is_file():
+                        exp = datetime.fromtimestamp(f.stat().st_mtime)
+                except OSError:
+                    exp = None
+            if exp is not None and (now - exp).days >= 30:
+                drop = False
+                if f is None:
+                    failed += 1
+                    print(f"WARNING could not purge trashed clip {c.get('id')}: path escapes library - record kept")
+                else:
+                    try:
+                        present = f.is_file()
+                    except OSError:
+                        present = False
+                    if not present:
+                        drop = True  # missing file counts as success
+                    elif not f.resolve().is_relative_to(trash_dir.resolve()):
+                        failed += 1
+                        print(f"WARNING could not purge trashed clip {c.get('id')}: file is not inside _trash - record kept")
+                    else:
+                        try:
+                            f.unlink()
+                            drop = True
+                        except OSError as e:
+                            failed += 1
+                            print(f"WARNING could not purge trashed clip {c.get('id')} ({c.get('filename')}): {e} - record kept")
+                if drop:
+                    purged_ids.append(c.get("id"))
+                    continue
         keep.append(c)
-    if purged:
+    if purged_ids:
         lib["clips"] = keep
+        for p in lib.get("playlists") or []:
+            if isinstance(p, dict) and isinstance(p.get("clip_ids"), list):
+                p["clip_ids"] = [i for i in p["clip_ids"] if i not in purged_ids]
         atomic_write_json(LIB, lib)
-        print(f"auto-purged {purged} expired trash clip(s) (>30 days)")
+        print(f"auto-purged {len(purged_ids)} expired trash clip(s) (>30 days)")
+    if failed:
+        print(f"WARNING kept {failed} expired trash clip(s) that could not be purged")
+    return lib
+
+
+_CLIP_DEFAULTS = {
+    "game": "Unknown", "status": "sorted", "date": "", "slug": "",
+    "description": "", "poster_pct": 35, "duration": 0, "size": 0, "source": "",
+}
+
+def normalise_clips(lib):
+    """Fill missing optional fields with defaults (L4); skip records missing
+    identity fields (id/filename/rel_path) with a printed warning count so
+    one incomplete record cannot kill the whole build."""
+    if not isinstance(lib, dict):
+        return lib
+    clips = lib.get("clips")
+    if not isinstance(clips, list):
+        clips = []
+        lib["clips"] = clips
+    kept, skipped = [], 0
+    for c in clips:
+        if not isinstance(c, dict) or c.get("id") is None or c.get("id") == "" \
+                or not c.get("filename") or not c.get("rel_path"):
+            skipped += 1
+            continue
+        for key, default in _CLIP_DEFAULTS.items():
+            if c.get(key) is None:
+                c[key] = default
+        kept.append(c)
+    lib["clips"] = kept
+    if skipped:
+        print(f"WARNING skipped {skipped} incomplete library record(s) missing id/filename/rel_path")
     return lib
 
 # Small clock-skew allowance for last-sort timestamps: a stamp more than
@@ -61,7 +134,7 @@ LAST_SORT_FUTURE_SKEW_SEC = 300
 def load_last_sort():
     p = PROJECT/"tools"/"last-sort.json"
     try:
-        d = json.loads(p.read_text(encoding="utf-8"))
+        d = json.loads(p.read_text(encoding="utf-8-sig"))
         ts = datetime.fromisoformat(d["ts"])
         age = (datetime.now() - ts).total_seconds()
         if age <= 24*3600 and age >= -LAST_SORT_FUTURE_SKEW_SEC:
@@ -168,13 +241,23 @@ def find_ffmpeg():
     except RuntimeError as e:
         raise SystemExit(str(e))
 
+def thumb_name(clip):
+    """Poster filename keyed by clip id + sanitised stem (L6): clips sharing
+    a filename stem across containers (a.mp4 vs a.mkv) get distinct thumbs,
+    and a clip whose file is renamed keeps a stable-enough identity via id."""
+    stem = Path(str(clip.get("filename") or "clip")).stem
+    stem = re.sub(r"[^A-Za-z0-9._-]", "_", stem) or "clip"
+    cid = clip.get("id")
+    cid = re.sub(r"[^A-Za-z0-9_-]", "_", str(cid if cid is not None else "clip"))
+    return f"{cid}-{stem}.jpg"
+
 def ensure_poster(clip):
-    out = THUMBS/f"{Path(clip['filename']).stem}.jpg"
+    out = THUMBS/thumb_name(clip)
     if out.exists() and out.stat().st_size > 5000:
         return None
     src = contained_path(ROOT, clip.get("rel_path"))
     if src is None or not src.is_file():
-        return f"missing source for {clip['filename']}"
+        return f"missing source for {clip.get('filename')}"
     pct = clip.get("poster_pct", 35)
     dur = clip.get("duration") or 60
     seek = max(1.0, min(dur-1.0, dur*pct/100.0))
@@ -183,7 +266,7 @@ def ensure_poster(clip):
                        capture_output=True, text=True, timeout=120,
                        creationflags=NO_WINDOW_FLAGS)
     if not (out.exists() and out.stat().st_size > 5000):
-        return f"poster FAIL {clip['filename']}: {(r.stderr or '')[:160]}"
+        return f"poster FAIL {clip.get('filename')}: {(r.stderr or '')[:160]}"
     return None
 
 def fmt_dur(s):
@@ -267,11 +350,12 @@ def trash_panel(c):
 def main():
     no_posters = "--no-posters" in sys.argv
     if LIB.is_file():
-        lib = json.loads(LIB.read_text(encoding="utf-8"))
+        lib = json.loads(LIB.read_text(encoding="utf-8-sig"))
     else:
         lib = {"version": 1, "clips": [], "playlists": [], "game_colors": {}, "game_order": []}
         LIB.write_text(json.dumps(lib, indent=2, ensure_ascii=False), encoding="utf-8")
         print(f"created fresh library skeleton: {LIB}")
+    lib = normalise_clips(lib)
     lib = purge_expired_trash(lib)
     clips = lib["clips"]
     new_ids, last_ts, last_label = load_last_sort()
@@ -298,11 +382,12 @@ def main():
         if errors:
             print("POSTER ERRORS:", errors)
 
-    # orphan thumbnail cleanup
-    valid_stems = {Path(c["filename"]).stem for c in clips}
+    # orphan thumbnail cleanup (by full id+stem thumb name, L6: stale
+    # stem-keyed thumbs and thumbs of removed clips are both orphans)
+    valid_thumbs = {thumb_name(c) for c in clips}
     orphans = 0
     for t in THUMBS.glob("*.jpg"):
-        if t.stem not in valid_stems:
+        if t.name not in valid_thumbs:
             t.unlink(); orphans += 1
     if orphans:
         print(f"removed {orphans} orphan thumbnail(s)")
@@ -349,7 +434,7 @@ def main():
     def card_html(c):
         accent_game = html.escape(c["_section"], quote=True)
         search = html.escape(f"{c['game']} {c['filename']} {c['description']} {c['date']} {c.get('status','')} {c.get('review_reason','')}{' uploaded shared link' if c.get('shares') else ''}".lower(), quote=True)
-        thumb = quote(f"thumbs/{Path(c['filename']).stem}.jpg")
+        thumb = quote(f"thumbs/{thumb_name(c)}")
         video = quote(c["rel_path"].replace("\\","/"))
         is_trash = c.get("status") == "trashed"
         review_badge = '<span class="rbadge">NEEDS REVIEW</span>' if c.get("status")=="review" else ""
@@ -2064,21 +2149,33 @@ try{
     games_label = " · ".join(f"{html.escape(g)} {counts[g]}" for g in present if g != "Review")
     if counts.get("Review"):
         games_label += f" · Review {counts['Review']}"
-    page = (page
-        .replace("__FONTFACES__", font_faces())
-        .replace("__TOTAL__", str(len(display)))
-        .replace("__VERSION__", VERSION)
-        .replace("__RUNTIME__", runtime_txt)
-        .replace("__SIZE__", fmt_size(total_size))
-        .replace("__GAMES__", games_label)
-        .replace("__FILTERS__", filter_btns)
-        .replace("__TRASHCOUNT__", str(len(trashed)))
-        .replace("__PLAYLIST_BUTTONS__", playlist_buttons)
-        .replace("__PLAYLISTDATA__", json_for_html(playlist_data))
-        .replace("__FREE__", f"{shutil.disk_usage(ROOT).free/1e9:.1f} GB")
-        .replace("__LASTSORT__", json_for_html(last_ts))
-        .replace("__LASTSORTLABEL__", json_for_html(last_label))
-        .replace("__SECTIONS__", "".join(sections_html)))
+    try:
+        free_txt = f"{shutil.disk_usage(ROOT).free/1e9:.1f} GB"
+    except OSError:
+        free_txt = "0.0 GB"
+    # Single-pass substitution (H2): one re.sub over the template with a dict
+    # lookup, so user-controlled text inserted for one placeholder is never
+    # rescanned for later ones (a game literally named __PLAYLISTDATA__ must
+    # render as inert literal text, not trigger playlist-data substitution).
+    _replacements = {
+        "__FONTFACES__": font_faces(),
+        "__TOTAL__": str(len(display)),
+        "__VERSION__": VERSION,
+        "__RUNTIME__": runtime_txt,
+        "__SIZE__": fmt_size(total_size),
+        "__GAMES__": games_label,
+        "__FILTERS__": filter_btns,
+        "__TRASHCOUNT__": str(len(trashed)),
+        "__PLAYLIST_BUTTONS__": playlist_buttons,
+        "__PLAYLISTDATA__": json_for_html(playlist_data),
+        "__FREE__": free_txt,
+        "__LASTSORT__": json_for_html(last_ts),
+        "__LASTSORTLABEL__": json_for_html(last_label),
+        "__SECTIONS__": "".join(sections_html),
+    }
+    _placeholder_re = re.compile(
+        "|".join(re.escape(k) for k in sorted(_replacements, key=len, reverse=True)))
+    page = _placeholder_re.sub(lambda m: _replacements[m.group(0)], page)
 
     tmp_out = PROJECT/"index.html.tmp"
     out = PROJECT/"index.html"

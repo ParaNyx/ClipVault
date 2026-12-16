@@ -6,7 +6,11 @@ The cut points snap to keyframes, so `-ss <start>` (input seeking) plus
 near-instant even for large clips. Trade-off: a cut can only start/end on
 a keyframe, so what the trim UI shows (snapped times) is what ffmpeg gets.
 Clips with sparse keyframes (>5s gaps) are flagged coarse by
-get_trim_info() so the UI can say so honestly.
+get_trim_info() so the UI can say so honestly. Matroska is the exception
+to "lands exactly": an exact-keyframe `-ss` there can land on the
+previous GOP (with B-frames), so Matroska trims seek safely inside the
+target GOP instead (see effective_trim_seek) and streams are mapped
+explicitly (0:v + 0:a) so no audio track is silently dropped.
 
 Used by serve_index.py (POST /api/trim, GET /api/trim-keyframes):
   python trim.py --id 42 --start 12 --end 47 [--trash-original]
@@ -30,7 +34,12 @@ MIN_TRIM_SEC = 1.0
 COARSE_GAP_SEC = 5.0
 # Stream copy at exact keyframes should land within a packet or two of the
 # requested length; anything beyond this means the copy is not what was asked.
-DURATION_TOLERANCE_SEC = 2.5
+# Tightened from 2.5s (C2): with the Matroska interior seek, the colour
+# regression matrix (MKV/MP4 x B-frames/no-B-frames x 2s/4s GOPs) lands
+# within 0.2s of the requested length in every case (worst observed was
+# MKV+B-frames at +0.200s), so 0.5s leaves >2x headroom for container /
+# audio-priming overhead while a leaked extra GOP of >=1s fails closed.
+DURATION_TOLERANCE_SEC = 0.5
 
 
 def probe_media(path):
@@ -50,14 +59,20 @@ def probe_media(path):
     if not fmt.get("duration"):
         raise RuntimeError(f"ffprobe found no media in {Path(path).name}")
     codec = ""
+    video_streams = 0
+    audio_streams = 0
     for s in data.get("streams", []):
         if s.get("codec_type") == "video":
-            codec = s.get("codec_name", "")
-            break
+            video_streams += 1
+            if not codec:
+                codec = s.get("codec_name", "")
+        elif s.get("codec_type") == "audio":
+            audio_streams += 1
     if not codec:
         raise RuntimeError(f"{Path(path).name} has no video stream to trim")
     return {"duration": float(fmt["duration"]), "codec": codec,
-            "format": fmt.get("format_name", ""), "size": Path(path).stat().st_size}
+            "format": fmt.get("format_name", ""), "size": Path(path).stat().st_size,
+            "video_streams": video_streams, "audio_streams": audio_streams}
 
 
 def probe_keyframes(path):
@@ -268,7 +283,10 @@ def _trusted_validated_info(validated_info, src):
         return None
     if any(abs(float(a) - b) > 0.01 for a, b in zip(cached_kf, _vkf)):
         return None
-    return _vdur, _vkf
+    # Third element: the authoritative cached media dict (format + stream
+    # counts), so the trusted path needs no extra probe in do_trim. It is
+    # a deepcopy from _probe_cache_get, safe for the caller to keep.
+    return _vdur, _vkf, cached_media
 
 
 def max_keyframe_gap(keyframes, duration):
@@ -318,9 +336,77 @@ def validate_range(start, end, duration, keyframes):
     return snapped_start, snapped_end
 
 
+def effective_trim_seek(start, length, keyframes, duration, format_name):
+    """(seek, -t length) for a stream-copy trim of [start, start+length].
+
+    Non-Matroska containers keep the exact keyframe seek, which already
+    lands on the snapped keyframe. For Matroska, ffmpeg's input seek to
+    an exact keyframe timestamp can land on the *previous* GOP (with
+    B-frames, a whole extra GOP of footage the user cut out -- C2), so
+    seek to a point safely inside the target GOP instead and shorten -t
+    by the same margin: ffmpeg then copies from the snapped keyframe
+    with timestamps shifted by the margin, and -t still cuts at the
+    snapped end. Margin is half the distance to the next keyframe
+    (or to EOF for the last GOP), with a 0.25s floor -- at 30fps on
+    ffmpeg 9.1 a 0.1s margin still landed on the previous GOP while
+    0.2s+ landed correctly -- capped at half the requested length so
+    -t stays positive for short trims from long GOPs.
+    """
+    start = float(start)
+    length = float(length)
+    if "matroska" not in str(format_name or "").lower():
+        return round(start, 3), round(length, 3)
+    nxt = None
+    for k in sorted({round(float(k), 3) for k in (keyframes or [])
+                     if isinstance(k, (int, float)) and not isinstance(k, bool)
+                     and math.isfinite(float(k)) and float(k) >= 0}):
+        if k > start + 1e-6:
+            nxt = k
+            break
+    if nxt is None and duration:
+        try:
+            dur = float(duration)
+        except (TypeError, ValueError):
+            dur = 0.0
+        if dur > start:
+            nxt = dur
+    if nxt is None or length <= 0:
+        return round(start, 3), round(length, 3)
+    gap = nxt - start
+    if gap <= 0:
+        return round(start, 3), round(length, 3)
+    margin = max(gap / 2.0, 0.25)
+    margin = min(margin, length / 2.0)
+    if margin <= 0:
+        return round(start, 3), round(length, 3)
+    return round(start + margin, 3), round(length - margin, 3)
+
+
+def _stream_count_mismatch(expected_info, out_info):
+    """Plain mismatch message, or None when the copy matches (or when a
+    probe double supplied no counts -- real probe_media always supplies
+    video_streams/audio_streams, so real trims are checked and fail
+    closed before anything is registered or the original trashed)."""
+    try:
+        exp_v = (expected_info or {}).get("video_streams")
+        exp_a = (expected_info or {}).get("audio_streams")
+        out_v = (out_info or {}).get("video_streams")
+        out_a = (out_info or {}).get("audio_streams")
+        if exp_v is None or exp_a is None or out_v is None or out_a is None:
+            return None
+        exp_v, exp_a, out_v, out_a = int(exp_v), int(exp_a), int(out_v), int(out_a)
+    except (TypeError, ValueError, AttributeError):
+        return None
+    if (exp_v, exp_a) != (out_v, out_a):
+        return (f"trimmed copy has {out_v} video and {out_a} audio stream(s) "
+                f"but the original has {exp_v} video and {exp_a} audio stream(s) "
+                f"- nothing was saved")
+    return None
+
+
 def _load_lib():
     if LIB.is_file():
-        return json.loads(LIB.read_text(encoding="utf-8"))
+        return json.loads(LIB.read_text(encoding="utf-8-sig"))
     return {"version": 1, "clips": [], "playlists": [], "game_colors": {}, "game_order": []}
 
 
@@ -495,12 +581,56 @@ def get_trim_info(clip_id):
     return result
 
 
-def run_ffmpeg_trim(src, dst, start, length, progress_cb=None):
-    """Stream-copy [start, start+length] of src into dst (same container)."""
+def run_ffmpeg_trim(src, dst, start, length, progress_cb=None, *,
+                    keyframes=None, format_name=None, duration=None,
+                    video_streams=None, audio_streams=None):
+    """Stream-copy [start, start+length] of src into dst (same container).
+
+    `start` is the snapped keyframe (see validate_range). Layout facts
+    not supplied by the caller are derived here via the cached probes --
+    in the do_trim flow those are cache hits on the probes do_trim just
+    ran. Matroska seeks inside the target GOP (effective_trim_seek);
+    every other container keeps the exact keyframe seek. Streams are
+    mapped explicitly: all video plus ALL audio (game/mic/discord tracks
+    must survive -- H4), and nothing else. Subtitle, data and attachment
+    streams are deliberately excluded: subtitle codecs such as ASS/SSA
+    cannot be stream-copied into MP4/MOV targets and would jeopardise
+    the whole copy, and attachments/data have no place in a trimmed
+    clip. When the audio count is unknown (probe unavailable) the
+    optional `0:a?` specifier keeps a video-only file working.
+    """
     ffmpeg = find_tool("ffmpeg")
+    if format_name is None or duration is None \
+            or video_streams is None or audio_streams is None:
+        try:
+            info = probe_media_cached(src)
+        except Exception:
+            info = None
+        if info:
+            if format_name is None:
+                format_name = info.get("format", "")
+            if duration is None:
+                duration = info.get("duration")
+            if video_streams is None:
+                video_streams = info.get("video_streams")
+            if audio_streams is None:
+                audio_streams = info.get("audio_streams")
+    if keyframes is None:
+        try:
+            keyframes = probe_keyframes_cached(src)
+        except Exception:
+            keyframes = []
+    seek_start, seek_length = effective_trim_seek(
+        start, length, keyframes or [], duration, format_name)
+    map_args = ["-map", "0:v"]
+    if audio_streams is None:
+        map_args += ["-map", "0:a?"]
+    elif int(audio_streams) > 0:
+        map_args += ["-map", "0:a"]
     cmd = [ffmpeg, "-hide_banner", "-loglevel", "error",
-           "-ss", f"{start:.3f}", "-i", str(src),
-           "-t", f"{length:.3f}", "-c", "copy",
+           "-ss", f"{seek_start:.3f}", "-i", str(src),
+           "-t", f"{seek_length:.3f}"] + map_args + [
+           "-c", "copy",
            "-avoid_negative_ts", "make_zero",
            "-progress", "pipe:1", "-nostats", "-y", str(dst)]
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
@@ -575,6 +705,9 @@ def do_trim(clip_id, start, end, trash_original=False, progress_cb=None, rebuild
         # through instead of re-probing media+keyframes (cache/CPU win
         # preserved). Untrusted values never reach validate_range.
         info = {"duration": trusted[0]}
+        if len(trusted) > 2 and isinstance(trusted[2], dict):
+            # cached media (format/stream counts) rides along -- no probe.
+            info = {**trusted[2], "duration": trusted[0]}
         keyframes = trusted[1]
     else:
         info = probe_media_cached(src)
@@ -598,6 +731,12 @@ def do_trim(clip_id, start, end, trash_original=False, progress_cb=None, rebuild
             raise ValueError(
                 f"trimmed copy is {out_info['duration']:.1f}s but the selected range is "
                 f"{length:.1f}s - nothing was saved")
+        # H4/C2 fail-closed: video+audio stream counts must match the
+        # original's mapped counts before anything is registered or the
+        # original is trashed (existing rollback above handles both).
+        mismatch = _stream_count_mismatch(info, out_info)
+        if mismatch:
+            raise ValueError(mismatch)
         dest = unique_dest(dest_dir / final_name)
         tmp.rename(dest)
     except Exception:
