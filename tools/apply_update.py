@@ -167,7 +167,7 @@ def wait_for_version(port, expected, timeout=90):
                 raw = resp.read(1024 * 1024 + 1)
                 if len(raw) > 1024 * 1024:
                     raise ValueError("health response too large")
-                data = json.loads(raw.decode("utf-8"))
+                data = json.loads(raw.decode("utf-8-sig"))
             if _parse_ver(data.get("current_version")) == want:
                 return True
         except Exception:

@@ -106,8 +106,7 @@ if ($ocCmd) {
 # Fresh skeleton library database if this is a brand-new install
 $libJson = Join-Path $project "library.json"
 if (-not (Test-Path -LiteralPath $libJson)) {
-    '{"version": 1, "clips": [], "playlists": [], "game_colors": {}, "game_order": []}' |
-        Set-Content -LiteralPath $libJson -Encoding UTF8
+    [System.IO.File]::WriteAllText($libJson, '{"version": 1, "clips": [], "playlists": [], "game_colors": {}, "game_order": []}', (New-Object System.Text.UTF8Encoding($false)))
     Write-Output "Created empty library.json (your database - back this file up!)"
 }
 

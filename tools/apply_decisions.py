@@ -35,10 +35,68 @@ def main():
     args = ap.parse_args()
 
     work = load_workdir(args.workdir)
-    meta = {m["temp_id"]: m for m in json.loads((work/"meta.json").read_text(encoding="utf-8"))}
-    decisions = json.loads((work/"decisions.json").read_text(encoding="utf-8"))["decisions"]
+    # M3: schema-validate EVERY decision (and the meta fields the loop
+    # relies on) BEFORE moving any file. A bad field type anywhere (e.g.
+    # a numeric slug from the model) is a plain hard error with zero
+    # moves and an untouched library, instead of orphaning clips already
+    # moved. Well-typed but semantically invalid values (unknown game
+    # string, non-slug string, low confidence) keep the existing fallback
+    # of routing to _review below.
+    try:
+        meta_raw = json.loads((work/"meta.json").read_text(encoding="utf-8-sig"))
+    except Exception as e:
+        print("HARD ERRORS, nothing applied:", [f"meta.json unreadable: {e}"])
+        return 2
+    try:
+        decisions_payload = json.loads((work/"decisions.json").read_text(encoding="utf-8-sig"))
+    except Exception as e:
+        print("HARD ERRORS, nothing applied:", [f"decisions.json unreadable: {e}"])
+        return 2
+    problems = []
+    if not isinstance(meta_raw, list):
+        problems.append("meta.json must be a list")
+    else:
+        _seen_meta = set()
+        for i, m in enumerate(meta_raw):
+            if not isinstance(m, dict):
+                problems.append(f"meta {i} must be an object")
+                continue
+            tid = m.get("temp_id")
+            if not isinstance(tid, str) or not tid:
+                problems.append(f"meta {i} missing string temp_id")
+            elif tid in _seen_meta:
+                problems.append(f"duplicate meta temp_id {tid}")
+            else:
+                _seen_meta.add(tid)
+            if not isinstance(m.get("path"), str) or not m.get("path"):
+                problems.append(f"meta {tid} missing string path")
+            for num in ("size", "duration"):
+                v = m.get(num)
+                if isinstance(v, bool) or not isinstance(v, (int, float)):
+                    problems.append(f"meta {tid} field {num} must be a number")
+    if not isinstance(decisions_payload, dict) or not isinstance(decisions_payload.get("decisions"), list):
+        problems.append("decisions.json must be an object with a decisions list")
+        decisions = []
+    else:
+        decisions = decisions_payload["decisions"]
+        _STR_FIELDS = ("game", "confidence", "slug", "description", "reason",
+                       "review_reason", "montage_of")
+        for i, d in enumerate(decisions):
+            if not isinstance(d, dict):
+                problems.append(f"decision {i} must be an object")
+                continue
+            tid = d.get("temp_id")
+            if not isinstance(tid, str) or not tid:
+                problems.append(f"decision {i} missing string temp_id")
+            for f in _STR_FIELDS:
+                if f in d and d[f] is not None and not isinstance(d[f], str):
+                    problems.append(f"decision {tid} field {f} must be a string")
+    if problems:
+        print("HARD ERRORS, nothing applied:", problems)
+        return 2
+    meta = {m["temp_id"]: m for m in meta_raw}
 
-    lib = json.loads(LIB.read_text(encoding="utf-8")) if LIB.is_file() else {"version": 1, "clips": [], "playlists": [], "game_colors": {}, "game_order": []}
+    lib = json.loads(LIB.read_text(encoding="utf-8-sig")) if LIB.is_file() else {"version": 1, "clips": [], "playlists": [], "game_colors": {}, "game_order": []}
     seen_fp = {c["fingerprint"]: c for c in lib["clips"]}
     next_id = (max((c["id"] for c in lib["clips"]), default=0) + 1)
 
@@ -61,6 +119,7 @@ def main():
 
     results = []
     new_ids = []
+    created_recs = []
     for d in decisions:
         tid = d["temp_id"]; m = meta[tid]
         src = Path(m["path"])
@@ -122,7 +181,7 @@ def main():
                 }
                 if game == "Montages":
                     rec["montage_of"] = d.get("montage_of")
-                lib["clips"].append(rec); seen_fp[fp] = rec; new_ids.append(rec["id"]); next_id += 1
+                lib["clips"].append(rec); seen_fp[fp] = rec; new_ids.append(rec["id"]); created_recs.append(rec); next_id += 1
                 results.append((tid, "SORTED", f"{dest.relative_to(ROOT)}"))
                 continue
 
@@ -146,26 +205,28 @@ def main():
             "review_reason": why,
             "source": f"worker-{datetime.now():%Y%m%d-%H%M%S}",
         }
-        lib["clips"].append(rec); seen_fp[fp] = rec; new_ids.append(rec["id"]); next_id += 1
+        lib["clips"].append(rec); seen_fp[fp] = rec; new_ids.append(rec["id"]); created_recs.append(rec); next_id += 1
         results.append((tid, "REVIEW", f"_review/{dest.name} — {why}"))
 
     # Merge back into the freshest on-disk library so edits made via the
     # website during the sort are not clobbered, then write atomically.
     try:
-        disk_lib = json.loads(LIB.read_text(encoding="utf-8")) if LIB.is_file() else None
+        disk_lib = json.loads(LIB.read_text(encoding="utf-8-sig")) if LIB.is_file() else None
     except Exception:
         disk_lib = None
     if isinstance(disk_lib, dict) and isinstance(disk_lib.get("clips"), list):
-        disk_fps = {c.get("fingerprint") for c in disk_lib["clips"]}
         next_disk_id = (max((c["id"] for c in disk_lib["clips"]), default=0) + 1)
         remap = {}
-        for rec in lib["clips"]:
-            if rec["id"] in new_ids and rec.get("fingerprint") not in disk_fps:
-                old_id = rec["id"]
-                rec["id"] = next_disk_id
-                next_disk_id += 1
-                remap[old_id] = rec["id"]
-                disk_lib["clips"].append(rec)
+        # M1: merge back exactly the records THIS run created, regardless
+        # of fingerprint. A duplicate's fingerprint already exists on disk
+        # by definition, so fingerprint membership must not be the test -
+        # the duplicate moved to _review still gets its review record.
+        for rec in created_recs:
+            old_id = rec["id"]
+            rec["id"] = next_disk_id
+            next_disk_id += 1
+            remap[old_id] = rec["id"]
+            disk_lib["clips"].append(rec)
         if remap:
             new_ids = [remap.get(i, i) for i in new_ids]
         lib = disk_lib

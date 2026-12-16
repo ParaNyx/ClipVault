@@ -75,6 +75,15 @@ def build_cage_config(repo, library, job_dir, worker_parent=None):
     perms.append(perm("edit", f"{parent_p}/*/redescribe-decisions.json", "allow"))
     perms.append(perm("edit", "decisions.json", "allow"))
     perms.append(perm("edit", "redescribe-decisions.json", "allow"))
+    # Reads: the matcher does not resolve relative resources against cwd
+    # (same quirk as the exact-path edit allows above), so allow the five
+    # exact bare JSON filenames the flow reads. Bare FRAME wildcards
+    # (c*.jpg/a*.jpg/sheet_*.jpg) are deliberately NOT added: the prompt
+    # gives absolute paths and the parent-wildcard read allows above cover
+    # absolute frame reads. Exact names only.
+    for res in ("manifest.json", "meta.json", "prepare-skipped.json",
+                "decisions.json", "redescribe-decisions.json"):
+        perms.append(perm("read", res, "allow"))
     # Shell: only the three flow scripts. extract_frames.py launches
     # ffmpeg/ffprobe itself as a subprocess of the allowed python command,
     # and apply_decisions.py runs build_index.py the same way, so neither

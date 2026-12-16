@@ -1,16 +1,20 @@
 """Tests for in-place redescribe (tools/redescribe.py)."""
 import json
+import os
 import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
+import uuid
 from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
 
 import redescribe
+from worker_cage import REDESCRIBE_WORKER_PARENT
 
 FFMPEG = shutil.which("ffmpeg")
 FFPROBE = shutil.which("ffprobe")
@@ -161,6 +165,91 @@ class TestPrepareIntegration(unittest.TestCase):
             self.assertTrue((workdir / "meta.json").is_file())
             # Original untouched, still in place.
             self.assertTrue(clip_file.is_file())
+
+
+def _aged_dir(root, name, days=30):
+    d = Path(root) / name
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "file.txt").write_text("important\n", encoding="utf-8")
+    old = time.time() - days * 86400
+    os.utime(d, (old, old))
+    return d
+
+
+def _empty_lib(td):
+    td = Path(td)
+    lib_path = td / "library.json"
+    lib_path.write_text(json.dumps(
+        {"version": 1, "clips": [], "playlists": [], "game_colors": {}, "game_order": []}),
+        encoding="utf-8")
+    return lib_path
+
+
+class TestPrepareNeverPrunesSiblings(unittest.TestCase):
+    """C1: redescribe prepare must never delete unrelated directories.
+
+    Regression drivers adapted from repro-143/A/drivers/c1_redescribe.py:
+    aged sibling directories (dir mtime 30 days old) in whatever parent the
+    caller picked must survive prepare, and prepare must still produce its
+    (here empty) manifest normally.
+    """
+
+    def _prepare_empty(self, td, workdir):
+        td = Path(td)
+        lib_path = _empty_lib(td)
+        clips_root = td / "CLIPS"
+        clips_root.mkdir(parents=True, exist_ok=True)
+        with mock.patch.object(redescribe, "LIB", lib_path), \
+                mock.patch.object(redescribe, "ROOT", clips_root):
+            return redescribe.prepare(workdir)
+
+    def test_prepare_absolute_workdir_preserves_aged_siblings(self):
+        with tempfile.TemporaryDirectory(prefix="cv-c1-abs-") as td:
+            base = Path(td)
+            for name in ("Documents", "Pictures", "taxes"):
+                _aged_dir(base, name)
+            workdir = base / "scratch"
+            manifest = self._prepare_empty(base, workdir)
+            self.assertEqual(manifest, [])
+            self.assertEqual(json.loads((workdir / "manifest.json").read_text(encoding="utf-8")), [])
+            for name in ("Documents", "Pictures", "taxes"):
+                survivor = base / name
+                self.assertTrue(survivor.is_dir(), f"{name} was deleted")
+                self.assertEqual((survivor / "file.txt").read_text(encoding="utf-8"), "important\n")
+
+    def test_prepare_relative_workdir_preserves_aged_siblings_in_cwd(self):
+        with tempfile.TemporaryDirectory(prefix="cv-c1-rel-") as td:
+            base = Path(td)
+            for name in ("keepme1", "keepme2"):
+                _aged_dir(base, name)
+            old_cwd = os.getcwd()
+            try:
+                os.chdir(base)
+                manifest = self._prepare_empty(base, "scratch")
+            finally:
+                os.chdir(old_cwd)
+            self.assertEqual(manifest, [])
+            self.assertTrue((base / "scratch" / "manifest.json").is_file())
+            for name in ("keepme1", "keepme2"):
+                self.assertTrue((base / name).is_dir(), f"{name} was deleted")
+                self.assertEqual((base / name / "file.txt").read_text(encoding="utf-8"), "important\n")
+
+    def test_prepare_inside_real_worker_parent_preserves_unmarked_aged_dir(self):
+        parent = Path(REDESCRIBE_WORKER_PARENT)
+        parent.mkdir(parents=True, exist_ok=True)
+        token = uuid.uuid4().hex[:8]
+        unmarked = _aged_dir(parent, f"cv-c1-unmarked-{token}")
+        workdir = parent / f"cv-c1-work-{token}"
+        try:
+            with tempfile.TemporaryDirectory(prefix="cv-c1-real-") as td:
+                manifest = self._prepare_empty(td, workdir)
+            self.assertEqual(manifest, [])
+            self.assertTrue((workdir / "manifest.json").is_file())
+            self.assertTrue(unmarked.is_dir(), "unmarked aged dir in real parent was deleted")
+            self.assertEqual((unmarked / "file.txt").read_text(encoding="utf-8"), "important\n")
+        finally:
+            shutil.rmtree(unmarked, ignore_errors=True)
+            shutil.rmtree(workdir, ignore_errors=True)
 
 
 if __name__ == "__main__":

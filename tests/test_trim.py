@@ -6,6 +6,7 @@ asserting the copy, its new record, the trash-original path, and that
 failures leave the original file and library.json untouched.
 """
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -24,6 +25,26 @@ import serve_index
 FFMPEG = shutil.which("ffmpeg")
 FFPROBE = shutil.which("ffprobe")
 KF_2S = [0.0, 2.0, 4.0, 6.0, 8.0, 10.0]
+
+
+def _tool_or_none(name):
+    """shutil.which first, then clip_common.find_tool (WinGet tier).
+
+    The colour-frame regression tests must actually run on a Windows dev
+    box whose PATH predates the WinGet ffmpeg install, so `which`-only
+    gating would silently skip the very evidence they exist to produce.
+    """
+    found = shutil.which(name)
+    if found:
+        return found
+    try:
+        return clip_common.find_tool(name)
+    except Exception:
+        return None
+
+
+TOOL_FFMPEG = _tool_or_none("ffmpeg")
+TOOL_FFPROBE = _tool_or_none("ffprobe")
 
 
 class TestSnapValidate(unittest.TestCase):
@@ -731,6 +752,235 @@ class TestTrimRealFfmpeg(unittest.TestCase):
         finally:
             serve_index.TRIM_JOBS.clear()
             serve_index.TRIM_JOBS.update(saved_jobs)
+
+
+class TestEffectiveTrimSeek(unittest.TestCase):
+    """C2 unit math: Matroska interior seek (pure helper, no ffmpeg)."""
+
+    def test_matroska_halfway_into_gop(self):
+        # GOP 2s: halfway 4.0 -> 6.0 is a 1.0s margin; -t shrinks by the same.
+        self.assertEqual(
+            trim_mod.effective_trim_seek(4.0, 6.0, KF_2S, 12.0, "matroska,webm"), (5.0, 5.0))
+        # GOP 4s: halfway 4.0 -> 8.0 is a 2.0s margin.
+        self.assertEqual(
+            trim_mod.effective_trim_seek(4.0, 6.0, [0.0, 4.0, 8.0], 12.0, "matroska,webm"), (6.0, 4.0))
+
+    def test_matroska_margin_capped_so_output_length_stays_positive(self):
+        # Short trim from a long GOP: margin is capped at half the length.
+        self.assertEqual(
+            trim_mod.effective_trim_seek(4.0, 2.0, [0.0, 4.0, 8.0], 12.0, "matroska,webm"), (5.0, 1.0))
+
+    def test_matroska_tiny_gop_floor(self):
+        kf = [round(x * 0.2, 3) for x in range(0, 61)]
+        self.assertEqual(
+            trim_mod.effective_trim_seek(4.0, 6.0, kf, 12.0, "matroska,webm"), (4.25, 5.75))
+
+    def test_matroska_no_next_keyframe_uses_duration(self):
+        self.assertEqual(
+            trim_mod.effective_trim_seek(4.0, 2.0, [0.0, 2.0, 4.0], 12.0, "matroska,webm"), (5.0, 1.0))
+
+    def test_non_matroska_keeps_exact_keyframe_seek(self):
+        for fmt in ("mov,mp4,m4a,3gp,3g2,mj2", "mp4", "", None):
+            with self.subTest(fmt=fmt):
+                self.assertEqual(
+                    trim_mod.effective_trim_seek(4.0, 6.0, KF_2S, 12.0, fmt), (4.0, 6.0))
+
+    def test_duration_tolerance_tightened(self):
+        # Observed post-fix drift on the colour matrix is <= 0.2s (see the
+        # colour tests below); 2.5s let a whole extra GOP through.
+        self.assertLessEqual(trim_mod.DURATION_TOLERANCE_SEC, 0.5)
+        self.assertGreater(trim_mod.DURATION_TOLERANCE_SEC, 0)
+
+
+@unittest.skipUnless(TOOL_FFMPEG and TOOL_FFPROBE, "ffmpeg/ffprobe not found (PATH or find_tool)")
+@unittest.skipUnless(__import__("importlib.util", fromlist=["util"]).find_spec("PIL"), "Pillow not installed")
+class TestTrimColourFrames(unittest.TestCase):
+    """C2+H4 regression: colour-segment clips through real do_trim.
+
+    Adapted from repro-143/A/drivers/c2_h4_media.py: red segment is the
+    "private" footage before the cut, blue is what must survive. Frames of
+    the output are extracted and classified by dominant channel (resized
+    1x1 mean colour, same R-vs-B rule as the driver).
+    """
+
+    @classmethod
+    def _build(cls, src, segments, gop_frames, bf, audio_count=3):
+        total = sum(d for _c, d in segments)
+        cmd = [TOOL_FFMPEG, "-y", "-hide_banner", "-loglevel", "error"]
+        for colour, dur in segments:
+            cmd += ["-f", "lavfi", "-i", f"color={colour}:s=160x90:r=30:d={dur}"]
+        freqs = (440, 880, 1320)
+        for i in range(audio_count):
+            cmd += ["-f", "lavfi", "-i", f"sine=frequency={freqs[i % len(freqs)]}:duration={total}"]
+        nseg = len(segments)
+        if nseg > 1:
+            filt = "".join(f"[{i}:v]" for i in range(nseg)) + f"concat=n={nseg}:v=1:a=0[v]"
+            cmd += ["-filter_complex", filt, "-map", "[v]"]
+        else:
+            cmd += ["-map", "0:v"]
+        titles = ("game", "mic", "discord")
+        for i in range(audio_count):
+            cmd += ["-map", f"{nseg + i}:a"]
+        cmd += ["-c:v", "libx264", "-pix_fmt", "yuv420p", "-bf", str(bf),
+                "-g", str(gop_frames), "-keyint_min", str(gop_frames), "-sc_threshold", "0",
+                "-c:a", "aac"]
+        for i in range(audio_count):
+            cmd += [f"-metadata:s:a:{i}", f"title={titles[i]}"]
+        cmd += [str(src)]
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+        if r.returncode != 0:
+            raise RuntimeError(f"colour clip build failed: {r.stderr[-400:]}")
+        return total
+
+    @classmethod
+    def _probe_counts(cls, path):
+        r = subprocess.run([TOOL_FFPROBE, "-v", "error", "-show_entries",
+                            "stream=codec_type,codec_name:format=duration,format_name",
+                            "-of", "json", str(path)],
+                           capture_output=True, text=True, timeout=120)
+        data = json.loads(r.stdout)
+        counts = {"video": 0, "audio": 0}
+        for s in data.get("streams", []):
+            if s.get("codec_type") in counts:
+                counts[s["codec_type"]] += 1
+        return counts, float(data["format"]["duration"]), data["format"].get("format_name", "")
+
+    @classmethod
+    def _frame_classes(cls, path, frames_dir):
+        from PIL import Image
+        frames_dir.mkdir(parents=True, exist_ok=True)
+        r = subprocess.run([TOOL_FFMPEG, "-y", "-hide_banner", "-loglevel", "error",
+                            "-i", str(path), str(frames_dir / "f%04d.png")],
+                           capture_output=True, text=True, timeout=300)
+        if r.returncode != 0:
+            raise RuntimeError(f"frame extraction failed: {r.stderr[-400:]}")
+        classes = []
+        for p in sorted(frames_dir.glob("*.png")):
+            red, _g, blue = Image.open(p).convert("RGB").resize((1, 1)).getpixel((0, 0))
+            classes.append("R" if red > blue + 20 else ("B" if blue > red + 20 else "?"))
+        return classes
+
+    def _run_case(self, ext, gop_frames, bf, start, end, segments,
+                  audio_count=3, trash_original=False):
+        with tempfile.TemporaryDirectory(prefix="cv-colour-") as td_s:
+            td = Path(td_s)
+            root = td / "CLIPS"
+            clip_dir = root / "DayZ" / "2026-12"
+            clip_dir.mkdir(parents=True)
+            src = clip_dir / f"colour.{ext}"
+            total = self._build(src, segments, gop_frames, bf, audio_count=audio_count)
+            in_counts, _in_dur, _in_fmt = self._probe_counts(src)
+            lib_path = td / "library.json"
+            lib = {"version": 1, "clips": [{
+                "id": 1, "filename": src.name, "rel_path": f"DayZ/2026-12/{src.name}",
+                "game": "DayZ", "date": "2026-12-02 20:03:11", "duration": total,
+                "size": src.stat().st_size,
+                "description": "Synthetic colour trim regression clip here.",
+                "status": "sorted", "favorite": False, "slug": "colour-test",
+                "poster_pct": 35, "source": "tester",
+            }], "playlists": [], "game_colors": {}, "game_order": []}
+            lib_path.write_text(json.dumps(lib), encoding="utf-8")
+            saved = (trim_mod.ROOT, trim_mod.LIB, trim_mod.TRASH_DIR, clip_common.TOOLS)
+            trim_mod.ROOT = root
+            trim_mod.LIB = lib_path
+            trim_mod.TRASH_DIR = root / "_trash"
+            clip_common.TOOLS = td / "tools"
+            clip_common.TOOLS.mkdir(parents=True, exist_ok=True)
+            trim_mod.clear_probe_cache()
+            try:
+                result = trim_mod.do_trim(1, start, end, trash_original=trash_original,
+                                          rebuild=False)
+                out = clip_dir / result["filename"]
+                out_counts, out_dur, _out_fmt = self._probe_counts(out)
+                classes = self._frame_classes(out, td / "frames")
+                lib_after = json.loads(lib_path.read_text(encoding="utf-8"))
+                return {
+                    "result": result, "in_counts": in_counts, "out_counts": out_counts,
+                    "out_duration": out_dur, "classes": classes,
+                    "src_exists": src.is_file(),
+                    "trashed_exists": (root / "_trash" / src.name).is_file(),
+                    "lib_clips": lib_after["clips"],
+                }
+            finally:
+                trim_mod.ROOT, trim_mod.LIB, trim_mod.TRASH_DIR, clip_common.TOOLS = saved
+                trim_mod.clear_probe_cache()
+
+    def test_colour_trim_matrix_zero_precut_duration_and_all_audio(self):
+        # (container, gop_frames, bf, requested_end, snapped_end)
+        # GOP 120 (4s): end 10 would snap equidistantly to 8/12, so the
+        # matrix trims 4-8 there (length 4) instead of 4-10 (length 6).
+        combos = [(ext, gop, bf, end)
+                  for ext in ("mkv", "mp4")
+                  for gop, end in ((60, 10), (120, 8))
+                  for bf in (2, 0)]
+        for ext, gop, bf, end in combos:
+            with self.subTest(container=ext, gop_frames=gop, bf=bf):
+                data = self._run_case(ext, gop, bf, 4, end, [("red", 4), ("blue", 8)])
+                self.assertEqual((data["result"]["start"], data["result"]["end"]),
+                                 (4.0, float(end)))
+                self.assertEqual(data["classes"].count("R"), 0,
+                                 f"pre-cut red frames leaked into {ext} bf={bf} gop={gop}: "
+                                 f"{''.join(data['classes'][:95])}")
+                self.assertGreater(data["classes"].count("B"), 0)
+                self.assertAlmostEqual(data["out_duration"], float(end) - 4.0, delta=0.5)
+                self.assertEqual(data["in_counts"], {"video": 1, "audio": 3})
+                self.assertEqual(data["out_counts"], {"video": 1, "audio": 3})
+
+    def test_mkv_trim_from_zero_preserves_all_audio_and_trashes(self):
+        data = self._run_case("mkv", 60, 2, 0, 4, [("blue", 8)], trash_original=True)
+        self.assertEqual(data["classes"].count("R"), 0)
+        self.assertGreater(data["classes"].count("B"), 0)
+        self.assertAlmostEqual(data["out_duration"], 4.0, delta=0.5)
+        self.assertEqual(data["out_counts"], {"video": 1, "audio": 3})
+        self.assertFalse(data["src_exists"])
+        self.assertTrue(data["trashed_exists"])
+        orig = [c for c in data["lib_clips"] if c["id"] == 1][0]
+        self.assertEqual(orig["status"], "trashed")
+
+    def test_output_stream_count_mismatch_fails_closed(self):
+        with tempfile.TemporaryDirectory(prefix="cv-colour-fake-") as td_s:
+            td = Path(td_s)
+            root = td / "CLIPS"
+            clip_dir = root / "DayZ" / "2026-12"
+            clip_dir.mkdir(parents=True)
+            src = clip_dir / "multi.mp4"
+            self._build(src, [("blue", 8)], 60, 0, audio_count=3)
+            donor = td / "donor.mp4"
+            self._build(donor, [("blue", 8)], 60, 0, audio_count=1)
+            lib_path = td / "library.json"
+            lib = {"version": 1, "clips": [{
+                "id": 1, "filename": src.name, "rel_path": f"DayZ/2026-12/{src.name}",
+                "game": "DayZ", "date": "2026-12-02 20:03:11", "duration": 8,
+                "size": src.stat().st_size,
+                "description": "Synthetic colour trim regression clip here.",
+                "status": "sorted", "favorite": False, "slug": "colour-test",
+                "poster_pct": 35, "source": "tester",
+            }], "playlists": [], "game_colors": {}, "game_order": []}
+            lib_path.write_text(json.dumps(lib), encoding="utf-8")
+            before_lib = lib_path.read_bytes()
+            saved = (trim_mod.ROOT, trim_mod.LIB, trim_mod.TRASH_DIR, clip_common.TOOLS)
+            trim_mod.ROOT = root
+            trim_mod.LIB = lib_path
+            trim_mod.TRASH_DIR = root / "_trash"
+            clip_common.TOOLS = td / "tools"
+            clip_common.TOOLS.mkdir(parents=True, exist_ok=True)
+            trim_mod.clear_probe_cache()
+
+            def fake_run(_src, dst, _start, _length, progress_cb=None):
+                shutil.copyfile(donor, dst)
+
+            try:
+                with mock.patch.object(trim_mod, "run_ffmpeg_trim", fake_run):
+                    with self.assertRaises(ValueError) as cm:
+                        trim_mod.do_trim(1, 0, 8, trash_original=True, rebuild=False)
+            finally:
+                trim_mod.ROOT, trim_mod.LIB, trim_mod.TRASH_DIR, clip_common.TOOLS = saved
+                trim_mod.clear_probe_cache()
+            self.assertIn("audio", str(cm.exception).lower())
+            self.assertEqual(lib_path.read_bytes(), before_lib)
+            self.assertTrue(src.is_file())
+            self.assertEqual(sorted(p.name for p in clip_dir.iterdir()), [src.name])
+            self.assertFalse((root / "_trash" / src.name).exists())
 
 
 if __name__ == "__main__":
