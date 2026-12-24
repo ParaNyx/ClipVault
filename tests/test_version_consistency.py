@@ -6,8 +6,8 @@ series — must match VERSION, so a version bump that forgets a docs
 update fails CI instead of shipping stale text. The README changelog
 shows exactly the latest five versions above its "Older releases" fold
 (the v1.4.0 grandfather exception was dropped by owner decision on
-2026-12-16, so the fold now starts at v1.4.1); a bump must push entries
-down into that fold rather than grow the visible list.
+2026-12-16); a bump must push entries down into that fold rather than
+grow the visible list.
 """
 import re
 import sys
@@ -35,8 +35,8 @@ class TestVersionConsistency(unittest.TestCase):
         self.assertEqual(m.group(1), VERSION)
         # Exactly five entries sit above the "Older releases" fold. The
         # v1.4.0 grandfather exception was dropped by owner decision on
-        # 2026-12-16, so the fold starts at v1.4.1 -- a bump pushes
-        # entries down into the fold instead of growing the visible list.
+        # 2026-12-16 -- a bump pushes entries down into the fold instead
+        # of growing the visible list.
         # Scope the fold split to the "What's new" section (the README
         # has other <details> blocks earlier in the file).
         whats_new = text.split("## What's new", 1)[1]
@@ -48,8 +48,9 @@ class TestVersionConsistency(unittest.TestCase):
                          f"expected exactly 5 visible changelog entries, got {visible_versions}")
         self.assertEqual(visible_versions[0], VERSION)
         self.assertTrue(fold_versions, "Older releases fold has no version entry")
-        self.assertEqual(fold_versions[0], "1.4.1",
-                         "first entry inside the Older releases fold must be v1.4.1")
+        self.assertEqual(fold_versions[0], "1.4.2",
+                         "first entry inside the Older releases fold must be "
+                         "the version pushed out by the latest bump (v1.4.2 for v1.4.7)")
 
     def test_bug_template_example_matches_version(self):
         m = re.search(r"e\.g\. v(\d+\.\d+\.\d+)", _read(".github/ISSUE_TEMPLATE/bug_report.md"))

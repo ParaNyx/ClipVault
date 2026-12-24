@@ -76,7 +76,12 @@ if ($pythonCmd) {
 }
 
 # OpenCode powers automatic Sort inbox sorting (everything else works without it)
-$ocExe = Join-Path $env:LOCALAPPDATA "Programs\ai.opencode.desktop\resources\opencode-cli.exe"
+# Desktop layouts: current flat (...ai.opencode.desktop\opencode-cli.exe), probe
+# first; legacy nested (...resources\opencode-cli.exe) as fallback.
+$ocExe = Join-Path $env:LOCALAPPDATA "Programs\ai.opencode.desktop\opencode-cli.exe"
+if (-not (Test-Path -LiteralPath $ocExe)) {
+    $ocExe = Join-Path $env:LOCALAPPDATA "Programs\ai.opencode.desktop\resources\opencode-cli.exe"
+}
 function Test-SorterModel($cmd) {
     # Keep preference list in sync with SORTER_MODEL_PREFERENCES in tools/serve_index.py
     $sorterModels = @("opencode/muse-ember-1.1-free", "opencode/deepseek-v4.1-flash-free", "opencode/subq-savant-1.4-free", "opencode/nemotron-3.5-super-vl-free", "opencode/minimax-m3-free", "opencode/mimo-v2.5-free", "opencode/qwen3.6-plus-free", "opencode/kimi-k2.5-free", "opencode/mimo-v2.6-flash-free", "opencode/hy4-flash-free")

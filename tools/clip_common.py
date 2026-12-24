@@ -20,7 +20,7 @@ LIBRARY = Path(os.environ.get("CLIPVAULT_LIBRARY") or (_sibling if _sibling.is_d
 ROOT = LIBRARY  # media library root (legacy alias used for clip paths)
 TOOLS = PROJECT/"tools"
 
-VERSION = "1.4.6"
+VERSION = "1.4.7"
 
 # In-process library lock (1.4.4): serializes load->mutate->write sections
 # of library.json between threads of ONE server process (trim registration,
