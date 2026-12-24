@@ -43,8 +43,15 @@ def find_opencode_cli(opencode_exe=None):
     w = shutil.which("opencode")
     if w:
         return w
-    cands = sorted(glob.glob(str(Path.home() / r"AppData\Local\Programs\ai.opencode.desktop\resources\opencode-cli.exe")))
-    return cands[0] if cands else None
+    # Desktop app layouts: current flat (ai.opencode.desktop\opencode-cli.exe)
+    # and legacy nested (...\resources\opencode-cli.exe). Probe flat first.
+    # (Same discovery as serve_index.find_opencode_cli.)
+    base = Path.home() / r"AppData\Local\Programs\ai.opencode.desktop"
+    for rel in (r"opencode-cli.exe", r"resources\opencode-cli.exe"):
+        cands = sorted(glob.glob(str(base / rel)))
+        if cands:
+            return cands[0]
+    return None
 
 
 def inbox_has_clips(inbox=None):
